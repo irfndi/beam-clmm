@@ -9,6 +9,7 @@ import {
   oldestActiveSettlementAgeMs,
   persistDailyEquityBaseline,
   processSettlementJobs,
+  resolvePersistenceFailedPause,
   safetyPauseBlockReason,
   decayExecutionFailureCounter,
   shouldAutoResolveDailyDrawdownPause,
@@ -25,7 +26,7 @@ import type {
   SwapQuote,
   SwapSimulation,
 } from "../engine/services.js";
-import type { SettlementJobRecord } from "../engine/types.js";
+import type { SafetyPauseRecord, SettlementJobRecord } from "../engine/types.js";
 import type { AutonomousTokenMode } from "../engine/types.js";
 
 function settlementJob(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
@@ -319,6 +320,70 @@ describe("autonomous token runtime policy", () => {
         maxConsecutiveExecutionFailures: 3,
       }),
     ).toBe(false);
+  });
+
+  it("auto-resolves a settlement_persistence_failed pause once writes succeed again (issue #18)", async () => {
+    const pause: SafetyPauseRecord = {
+      walletAddress: "wallet-1",
+      agentInstanceId: "primary",
+      reason: "settlement_persistence_failed",
+      triggeredAt: 1_000,
+      resolvedAt: null,
+    };
+    // DB still broken: resolution write fails → pause stays armed (null).
+    const stillBroken = await Effect.runPromise(
+      resolvePersistenceFailedPause({
+        db: { saveSafetyPause: () => Effect.fail(new Error("SQLITE_BUSY")) },
+        pause,
+        now: 5_000,
+      }),
+    );
+    expect(stillBroken).toBeNull();
+
+    // DB writable again: resolution persists → resolved pause returned.
+    const saved: SafetyPauseRecord[] = [];
+    const resolved = await Effect.runPromise(
+      resolvePersistenceFailedPause({
+        db: {
+          saveSafetyPause: (p: SafetyPauseRecord) =>
+            Effect.sync(() => {
+              saved.push(p);
+            }),
+        },
+        pause,
+        now: 5_000,
+      }),
+    );
+    expect(resolved?.resolvedAt).toBe(5_000);
+    expect(saved[0]?.resolvedAt).toBe(5_000);
+
+    // No-op for other reasons and for already-resolved pauses (no write).
+    let writes = 0;
+    const countingDb = {
+      saveSafetyPause: () =>
+        Effect.sync(() => {
+          writes++;
+        }),
+    };
+    expect(
+      await Effect.runPromise(
+        resolvePersistenceFailedPause({
+          db: countingDb,
+          pause: { ...pause, reason: "daily_drawdown" },
+          now: 5_000,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      await Effect.runPromise(
+        resolvePersistenceFailedPause({
+          db: countingDb,
+          pause: { ...pause, resolvedAt: 2_000 },
+          now: 5_000,
+        }),
+      ),
+    ).toBeNull();
+    expect(writes).toBe(0);
   });
 
   it("a quiet cycle decays the failure counter so a stale breach cannot re-arm (issue #182 review)", () => {

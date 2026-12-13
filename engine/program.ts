@@ -221,6 +221,7 @@ import {
   persistDailyEquityBaseline,
   processSettlementJobs,
   safetyPauseBlockReason,
+  resolvePersistenceFailedPause,
   shouldAutoResolveDailyDrawdownPause,
   shouldAutoResolveExecutionFailuresPause,
   decayExecutionFailureCounter,
@@ -6198,6 +6199,20 @@ export const program = Effect.gen(function* () {
         // it), auto-resolve instead of latching until `beam resume`.
         activeSafetyPause = { ...activeSafetyPause, resolvedAt: settlementNow };
         yield* db.saveSafetyPause(activeSafetyPause).pipe(Effect.ignore);
+      }
+      // Issue #18: settlement_persistence_failed previously had no resolver
+      // and latched until `beam resume`. The resolution write is the probe:
+      // it only sticks if storage is writable again (see helper).
+      if (
+        activeSafetyPause?.resolvedAt === null &&
+        activeSafetyPause.reason === "settlement_persistence_failed"
+      ) {
+        const resolved = yield* resolvePersistenceFailedPause({
+          db,
+          pause: activeSafetyPause,
+          now: settlementNow,
+        });
+        if (resolved !== null) activeSafetyPause = resolved;
       }
       activeSafetyPause = yield* db
         .getSafetyPause(autonomousExecution.walletAddress, autonomousExecution.agentInstanceId)
