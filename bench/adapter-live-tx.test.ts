@@ -4,7 +4,6 @@ import { TickMath } from "@uniswap/v3-sdk";
 import {
   buildUniversalRouterV4SwapCalldata,
   buildV3CollectCalldata,
-  buildV3ExactInputSingleCalldata,
   buildV3ExactInputSingleCalldataV2,
   buildV3ExitCalldata,
   buildV3MintCalldata,
@@ -68,9 +67,6 @@ const decreaseAbi = parseAbi([
 ]);
 const burnAbi = parseAbi(["function burn(uint256)"]);
 const multicallAbi = parseAbi(["function multicall(bytes[]) returns (bytes[])"]);
-const exactInputSingleAbi = parseAbi([
-  "function exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))",
-]);
 const modifyLiquiditiesAbi = parseAbi(["function modifyLiquidities(bytes,uint256)"]);
 const executeAbi = parseAbi(["function execute(bytes,bytes[],uint256)"]);
 const poolKeyParams = [
@@ -506,30 +502,6 @@ describe("v4 modifyLiquidities builders (WETH/USDG poolKey)", () => {
 });
 
 describe("swap calldata builders", () => {
-  it("buildV3ExactInputSingleCalldata encodes the 8-field params tuple", () => {
-    const calldata = buildV3ExactInputSingleCalldata({
-      tokenIn: USDG,
-      tokenOut: WETH,
-      fee: FEE,
-      recipient: WALLET,
-      deadline: DEADLINE,
-      amountIn: 500_000_000n,
-      amountOutMinimum: 199_000_000_000_000_000n,
-    });
-    const { args } = decodeFunctionData({ abi: exactInputSingleAbi, data: calldata });
-    const [tokenIn, tokenOut, fee, recipient, deadline, amountIn, amountOutMinimum, sqrtLimit] =
-      // SAFETY: The fixture/assertion is intentionally narrowed here; the surrounding test establishes the exact shape or invariant consumed by this assertion.
-      args[0] as [string, string, number, string, bigint, bigint, bigint, bigint];
-    expect(tokenIn.toLowerCase()).toBe(USDG.toLowerCase());
-    expect(tokenOut.toLowerCase()).toBe(WETH.toLowerCase());
-    expect(fee).toBe(FEE);
-    expect(recipient.toLowerCase()).toBe(WALLET.toLowerCase());
-    expect(deadline).toBe(BigInt(DEADLINE));
-    expect(amountIn).toBe(500_000_000n);
-    expect(amountOutMinimum).toBe(199_000_000_000_000_000n);
-    expect(sqrtLimit).toBe(0n); // no price limit
-  });
-
   it("buildV3ExactInputSingleCalldataV2 encodes the 7-field params tuple (no deadline)", () => {
     // The live 4663 SwapRouter02 carries selector 0x04e45aaf (7-field), NOT
     // the legacy 8-field 0x414bf389. Regression: the v3 swap paths must use

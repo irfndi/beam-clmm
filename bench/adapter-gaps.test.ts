@@ -22,7 +22,6 @@ import {
   V3_NPM,
   V3_SWAP_ROUTER_02,
   DEFAULT_STABLECOIN_MINT,
-  V3_SWAP_ROUTER_ENCODING,
   MULTICALL3,
 } from "../engine/chain-registry.js";
 import { defaultAppConfig } from "./helpers.js";
@@ -54,9 +53,6 @@ const multicallSelector = toFunctionSelector("multicall(bytes[])").slice(2);
 const aggregate3Selector = toFunctionSelector("aggregate3((address,bool,bytes)[])").slice(2);
 const exactInputSingleAbi = parseAbi([
   "function exactInputSingle((address,address,uint24,address,uint256,uint256,uint160)) payable returns (uint256)",
-]);
-const exactInputSingleCanonicalAbi = parseAbi([
-  "function exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160)) payable returns (uint256)",
 ]);
 const multicallAbi = parseAbi(["function multicall(bytes[]) returns (bytes[])"]);
 
@@ -113,11 +109,6 @@ const sel = {
   tokenOfOwnerByIndex: toFunctionSelector("tokenOfOwnerByIndex(address,uint256)"),
   exactInputSingleV2: toFunctionSelector(
     "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
-  ),
-  // Canonical SwapRouter02 (8-field, WITH deadline) — the ACTIVE chain's
-  // encoding when it is a canonical deployment (Base). Same mock behavior.
-  exactInputSingleCanonical: toFunctionSelector(
-    "exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))",
   ),
   multicall: toFunctionSelector("multicall(bytes[])"),
   aggregate3: toFunctionSelector("aggregate3((address,bool,bytes)[])"),
@@ -329,10 +320,6 @@ function createRpcMock(opts: MockOpts = {}): RpcMock {
       if (opts.revertSwap) return err(revertBody("insufficient liquidity for swap"), ctx.id);
       return ok(encodeAbiParameters([{ type: "uint256" }], [opts.swapOut ?? 0n]), ctx.id);
     },
-    [sel.exactInputSingleCanonical]: (ctx) => {
-      if (opts.revertSwap) return err(revertBody("insufficient liquidity for swap"), ctx.id);
-      return ok(encodeAbiParameters([{ type: "uint256" }], [opts.swapOut ?? 0n]), ctx.id);
-    },
   };
 
   async function handleAggregate3(id: number, data: Hex): Promise<Response> {
@@ -541,13 +528,8 @@ describe("enterPosition funding decision (v3 WETH/USDG pool)", () => {
     expect(res.depositMode).toBe("two-sided");
     const swapTx = m.sentTxs.find((t) => t.to === addr(SWAP_ROUTER_02));
     expect(swapTx).toBeDefined();
-    // the swap uses the ACTIVE chain's SwapRouter02 encoding (8-field on
-    // canonical chains like Base, 7-field on Robinhood's fork)
-    const expectedSwapSelector =
-      V3_SWAP_ROUTER_ENCODING === "canonical-8f"
-        ? sel.exactInputSingleCanonical.slice(2)
-        : sel.exactInputSingleV2.slice(2);
-    expect(swapTx!.data.slice(2, 10)).toBe(expectedSwapSelector);
+    // the swap uses the 7-field fork encoding both registered chains deploy
+    expect(swapTx!.data.slice(2, 10)).toBe(sel.exactInputSingleV2.slice(2));
     // native-in swap carries msg.value = amountIn
     expect(BigInt(swapTx!.value ?? "0x0")).toBeGreaterThan(0n);
     // swap before mint
@@ -696,19 +678,11 @@ describe("convertClaimedFees (real conversion)", () => {
     const { args } = decodeFunctionData({ abi: multicallAbi, data: swapTx!.data });
     // SAFETY: The fixture/assertion is intentionally narrowed here; the surrounding test establishes the exact shape or invariant consumed by this assertion.
     const inner = (args[0] as readonly `0x${string}`[])[0]!;
-    // USDG leg uses the ACTIVE chain's SwapRouter02 encoding (8-field canonical
-    // on Base, 7-field on Robinhood's fork).
-    if (V3_SWAP_ROUTER_ENCODING === "canonical-8f") {
-      expect(inner.slice(2, 10)).toBe(sel.exactInputSingleCanonical.slice(2));
-      const innerDecoded = decodeFunctionData({ abi: exactInputSingleCanonicalAbi, data: inner });
-      // SAFETY: The surrounding test establishes the exact shape of this controlled fixture before this assertion.
-      expect((innerDecoded.args[0] as unknown as unknown[]).length).toBe(8); // oxlint-disable-line anti-slop/no-chained-type-assertions -- SAFETY: this test boundary uses a deliberately partial fixture or ABI-decoded tuple; the surrounding test establishes the exact exercised shape.
-    } else {
-      expect(inner.slice(2, 10)).toBe(exactInputSingleV2Selector);
-      const innerDecoded = decodeFunctionData({ abi: exactInputSingleAbi, data: inner });
-      // SAFETY: The surrounding test establishes the exact shape of this controlled fixture before this assertion.
-      expect((innerDecoded.args[0] as unknown as unknown[]).length).toBe(7); // oxlint-disable-line anti-slop/no-chained-type-assertions -- SAFETY: this test boundary uses a deliberately partial fixture or ABI-decoded tuple; the surrounding test establishes the exact exercised shape.
-    }
+    // USDG leg uses the 7-field fork SwapRouter02 encoding.
+    expect(inner.slice(2, 10)).toBe(exactInputSingleV2Selector);
+    const innerDecoded = decodeFunctionData({ abi: exactInputSingleAbi, data: inner });
+    // SAFETY: The surrounding test establishes the exact shape of this controlled fixture before this assertion.
+    expect((innerDecoded.args[0] as unknown as unknown[]).length).toBe(7); // oxlint-disable-line anti-slop/no-chained-type-assertions -- SAFETY: this test boundary uses a deliberately partial fixture or ABI-decoded tuple; the surrounding test establishes the exact exercised shape.
 
     // ordering: eth_call dry-run of the swap precedes its broadcast
     const swapCall = m.rpcLog.findIndex(
