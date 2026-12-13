@@ -186,6 +186,28 @@ export function buildUniverse(
   return byKey;
 }
 
+async function refreshUniverse(
+  chain: string,
+  fetchImpl: FetchLike,
+  endpoint: string,
+): Promise<ReadonlyMap<string, ReadonlyArray<UniverseRow>> | null> {
+  try {
+    const response = await fetchImpl(endpoint, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    if (!response.ok) {
+      logger.warn("DefiLlama yields fetch rejected", { status: response.status });
+      return null;
+    }
+    const byKey = buildUniverse(await response.json(), chain);
+    logger.info("DefiLlama universe refreshed", { pools: byKey.size, chain });
+    return byKey;
+  } catch (err) {
+    logger.warn("DefiLlama yields fetch failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
 async function fetchUniverse(
   chain: string,
   options: DefiLlamaFetchOptions,
@@ -199,25 +221,14 @@ async function fetchUniverse(
   }
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = (options.endpoint ?? process.env.DEFILLAMA_ENDPOINT ?? DEFAULT_ENDPOINT).trim();
-  try {
-    const response = await fetchImpl(endpoint, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-    if (!response.ok) {
-      logger.warn("DefiLlama yields fetch rejected", { status: response.status });
-      retryAfterAt = Date.now() + FAILURE_BACKOFF_MS;
-      return universeCache?.byKey ?? new Map();
-    }
-    const byKey = buildUniverse(await response.json(), chain);
-    universeCache = { fetchedAt: Date.now(), byKey };
-    retryAfterAt = 0;
-    logger.info("DefiLlama universe refreshed", { pools: byKey.size, chain });
-    return byKey;
-  } catch (err) {
-    logger.warn("DefiLlama yields fetch failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+  const byKey = await refreshUniverse(chain, fetchImpl, endpoint);
+  if (byKey === null) {
     retryAfterAt = Date.now() + FAILURE_BACKOFF_MS;
     return universeCache?.byKey ?? new Map();
   }
+  universeCache = { fetchedAt: Date.now(), byKey };
+  retryAfterAt = 0;
+  return byKey;
 }
 
 /**
