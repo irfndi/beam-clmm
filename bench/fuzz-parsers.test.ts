@@ -21,7 +21,11 @@ describe("fuzz: parseProposalResponse never defects on arbitrary input", () => {
     const arb = fc.oneof(
       fc.string({ maxLength: 400 }),
       fc
-        .tuple(fc.string({ maxLength: 40 }), fc.string({ maxLength: 40 }), fc.string({ maxLength: 120 }))
+        .tuple(
+          fc.string({ maxLength: 40 }),
+          fc.string({ maxLength: 40 }),
+          fc.string({ maxLength: 120 }),
+        )
         .map(([pre, action, rest]) => `${pre}{"action":${action},"confidence":${rest}}`),
     );
     fc.assert(

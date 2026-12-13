@@ -61,4 +61,3 @@ export function createLogger(component: string) {
     error: (msg: string, data?: unknown) => emit("error", component, msg, data),
   };
 }
-

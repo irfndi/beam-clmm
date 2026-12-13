@@ -4798,14 +4798,10 @@ export const program = Effect.gen(function* () {
         ) {
           const goneEvent = positionGoneEvent(candidate, now, config.oorCooldownMs);
           if (goneEvent !== null) {
-            const coolingCandidate = transitionCandidate(
-              candidate,
-              goneEvent,
-              {
-                minHealthyScans: config.candidateMinHealthyScans,
-                minObservationMs: config.candidateMinObservationMs,
-              },
-            );
+            const coolingCandidate = transitionCandidate(candidate, goneEvent, {
+              minHealthyScans: config.candidateMinHealthyScans,
+              minObservationMs: config.candidateMinObservationMs,
+            });
             autonomousCandidates.set(coolingCandidate.id, coolingCandidate);
             yield* db.saveTokenCandidate(coolingCandidate).pipe(Effect.ignore);
           }
@@ -4873,10 +4869,12 @@ export const program = Effect.gen(function* () {
   const refreshFallenAngelCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.fallenAngelEnabled !== true || !shouldDiscoverPools(config)) return;
-      const discovered = yield* adapter
-        .discoverPools(scanOrdinal)
-        // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DiscoveredPool>));
+      const discovered = yield* (
+        adapter
+          .discoverPools(scanOrdinal)
+          // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DiscoveredPool>))
+      );
       if (discovered.length === 0) return;
 
       const rugcheckCache = new Map<string, RugCheckReport | null>();
@@ -7259,14 +7257,16 @@ export const program = Effect.gen(function* () {
       > =>
         Effect.gen(function* () {
           const snapshotTimestamp = snapshotBucketTimestamp(pool.timestamp);
-          const previousSnapshots = yield* db
-            .getSnapshots(
-              poolAddress,
-              snapshotTimestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
-              snapshotTimestamp - 1,
-            )
-            // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<PoolSnapshot>));
+          const previousSnapshots = yield* (
+            db
+              .getSnapshots(
+                poolAddress,
+                snapshotTimestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
+                snapshotTimestamp - 1,
+              )
+              // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
+              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<PoolSnapshot>))
+          );
           const previousSnapshot =
             previousSnapshots.length > 0
               ? previousSnapshots[previousSnapshots.length - 1]

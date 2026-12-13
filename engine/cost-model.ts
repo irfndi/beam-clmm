@@ -223,4 +223,3 @@ export function estimateRebalanceCostUsd(
 ): OperationCost {
   return estimateOperationCostUsd("rebalance", sizeUsd, model, 1);
 }
-
