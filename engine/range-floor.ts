@@ -62,7 +62,23 @@ export function floorRangeToMinPct(
   if (!Number.isFinite(activeBinId) || !Number.isFinite(binStep) || binStep <= 0) {
     return { lowerBinId, upperBinId };
   }
+  // Aligned domain bounds: clamping to raw ±887272 lands off-grid for most
+  // spacings (e.g. -887272 % 200 = -72), which the SDK rejects as TICK_LOWER.
+  const minUsableTick = Math.ceil(UNISWAP_MIN_TICK / binStep) * binStep;
+  const maxUsableTick = Math.floor(UNISWAP_MAX_TICK / binStep) * binStep;
   const align = (t: number): number => Math.round(t / binStep) * binStep;
+  const clampRange = (lo: number, hi: number): FlooredTickRange => {
+    const clampedLo = Math.max(minUsableTick, lo);
+    const clampedHi = Math.min(maxUsableTick, hi);
+    if (clampedHi <= clampedLo) {
+      // Range pinned at a domain edge: step inward instead of collapsing
+      // both bounds onto the same usable tick.
+      return clampedLo < maxUsableTick
+        ? { lowerBinId: clampedLo, upperBinId: clampedLo + binStep }
+        : { lowerBinId: clampedHi - binStep, upperBinId: clampedHi };
+    }
+    return { lowerBinId: clampedLo, upperBinId: clampedHi };
+  };
   const halfWidthPct = 1.0001 ** (((upperBinId - lowerBinId) / 2) * binStep) - 1;
   const flooredHalfWidthPct = applyMinRangePct(halfWidthPct, minFullRangePct);
   if (flooredHalfWidthPct <= halfWidthPct) {
@@ -70,22 +86,18 @@ export function floorRangeToMinPct(
     // that drifted off spacing after an earlier transform.
     let lower = align(lowerBinId);
     let upper = align(upperBinId);
-    if (upper <= lower) upper = Math.min(UNISWAP_MAX_TICK, lower + binStep);
-    return {
-      lowerBinId: Math.max(UNISWAP_MIN_TICK, lower),
-      upperBinId: Math.min(UNISWAP_MAX_TICK, upper),
-    };
+    return clampRange(lower, upper);
   }
   const halfTicks =
     Math.ceil(Math.log1p(flooredHalfWidthPct) / Math.log(1.0001) / binStep) * binStep;
   // Floor lower / ceil upper around the active tick so the full width never
   // undershoots the pct floor after spacing snap (active tick is rarely on
   // a usable boundary).
-  let lower = Math.max(UNISWAP_MIN_TICK, Math.floor((activeBinId - halfTicks) / binStep) * binStep);
-  let upper = Math.min(UNISWAP_MAX_TICK, Math.ceil((activeBinId + halfTicks) / binStep) * binStep);
+  let lower = Math.max(minUsableTick, Math.floor((activeBinId - halfTicks) / binStep) * binStep);
+  let upper = Math.min(maxUsableTick, Math.ceil((activeBinId + halfTicks) / binStep) * binStep);
   if (upper <= lower) {
-    lower = Math.max(UNISWAP_MIN_TICK, align(activeBinId) - binStep);
-    upper = Math.min(UNISWAP_MAX_TICK, lower + binStep);
+    lower = Math.max(minUsableTick, align(activeBinId) - binStep);
+    upper = Math.min(maxUsableTick, lower + binStep);
   }
-  return { lowerBinId: lower, upperBinId: upper };
+  return clampRange(lower, upper);
 }
