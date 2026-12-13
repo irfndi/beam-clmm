@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { inferReplayPoolAgeMs, replayUsesMeasuredVolume } from "../ops/backtest.js";
 
 describe("replay stats-source trust", () => {
-  it("treats Krystal and Data API snapshots as measured volume", () => {
+  it("treats Krystal, Data API and DefiLlama snapshots as fee-measured", () => {
     expect(replayUsesMeasuredVolume("krystal")).toBe(true);
     expect(replayUsesMeasuredVolume("datapi")).toBe(true);
+    expect(replayUsesMeasuredVolume("defillama")).toBe(true);
   });
 
   it("keeps modeled and heuristic sources out of the measured gate", () => {

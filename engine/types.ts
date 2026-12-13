@@ -208,6 +208,19 @@ export function isMeasuredStatsSource(
   );
 }
 
+/**
+ * Fee-measured sources: the producer measured real per-pool fee income
+ * (datapi legacy, krystal on-chain feeUsd, defillama apyBase-derived).
+ * GeckoTerminal volume/TVL are real but its CL fees are a binStep base-rate
+ * MODEL (pool_fee_percentage is null), so geckoterminal is excluded here
+ * even though `isMeasuredStatsSource` includes it. Single definition for
+ * the fee/IL known-flag, paper fee accrual, and replay fee gates — these
+ * previously each re-implemented (and drifted) this set.
+ */
+export function isFeeMeasuredStatsSource(source: string | undefined): boolean {
+  return source === "datapi" || source === "krystal" || source === "defillama";
+}
+
 export interface PoolSnapshot {
   poolAddress: string;
   timestamp: number;

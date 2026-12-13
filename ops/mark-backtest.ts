@@ -184,7 +184,7 @@ const DEFAULT_CONFIG: Config = {
   minFeeCostRatio: 0,
 };
 
-const MEASURED_SOURCES = new Set(["datapi", "krystal", "geckoterminal"]);
+const MEASURED_SOURCES = new Set(["datapi", "krystal", "defillama", "geckoterminal"]);
 
 function markToMarket(pos: Position, rawCurrentPrice: number): number {
   const { entryPriceUsd, lowerBinId, upperBinId, depositedUsd } = pos;

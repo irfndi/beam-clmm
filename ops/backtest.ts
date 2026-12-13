@@ -24,6 +24,7 @@ import type {
   PoolSnapshot,
   PoolState,
 } from "../engine/types.js";
+import { isFeeMeasuredStatsSource } from "../engine/types.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 
 const log = createLogger("Backtest");
@@ -44,15 +45,20 @@ interface CliArgs {
   confidenceThreshold: number;
 }
 
+/** Fee-measured replay trust (name kept for callers): the replay authenticity
+ *  score's feesMeasured flag and the measured-fee lookback inference both
+ *  key off real measured fees, not volume. Delegates to the canonical
+ *  fee-measured set (adds defillama, whose apyBase fees are measured;
+ *  geckoterminal stays excluded — its fees are modeled). */
 export function replayUsesMeasuredVolume(source: PoolState["statsSource"]): boolean {
-  return source === "datapi" || source === "krystal";
+  return isFeeMeasuredStatsSource(source);
 }
 
 const MEASURED_FEE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Infer a conservative replay age when the database begins mid-life.
- * Measured datapi/Krystal fee metrics are rolling 24-hour observations, so a
+ * Measured datapi/Krystal/DefiLlama fee metrics are rolling 24-hour observations, so a
  * positive measured fee series proves at least that much usable pool history;
  * the replay window's first row does not prove pool creation.
  */
@@ -735,7 +741,8 @@ export function runBacktestFromTicks(
     const intervalMs = i > 0 ? Math.max(0, tick.pool.timestamp - ticks[i - 1]!.pool.timestamp) : 0;
     const metrics = strategy.computeMetrics(tick.pool, tick.binArray, previousTvl);
     // Match computeMetrics' wiring so this standalone auth score stays consistent
-    // with metrics.volumeAuthenticity: fees are measured only under the Data API.
+    // with metrics.volumeAuthenticity: feesMeasured keys off the canonical
+    // fee-measured set (datapi/krystal/defillama).
     const auth = strategy.checkVolumeAuthenticity(
       tick.pool,
       replayUsesMeasuredVolume(tick.pool.statsSource),

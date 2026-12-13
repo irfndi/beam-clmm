@@ -9,7 +9,7 @@ import type {
   PriceDriftContext,
   SignalWeights,
 } from "./types.js";
-import { isMeasuredStatsSource } from "./types.js";
+import { isFeeMeasuredStatsSource, isMeasuredStatsSource } from "./types.js";
 
 /**
  * Upper bound for the fee/IL ratio. Also the value reported when observed
@@ -206,9 +206,7 @@ export const DLMMStrategy: StrategyApi = {
     // stay.
     const volumeAuthenticity = DLMMStrategy.checkVolumeAuthenticity(
       pool,
-      pool.statsSource === "datapi" ||
-        pool.statsSource === "krystal" ||
-        pool.statsSource === "defillama",
+      isFeeMeasuredStatsSource(pool.statsSource),
     );
     const binUtilization = DLMMStrategy.computeBinUtilization(binArray);
 
@@ -246,10 +244,7 @@ export const DLMMStrategy: StrategyApi = {
       // computes from on-chain fee growth, used when Krystal 403s from a
       // datacenter IP). GeckoTerminal fees remain a binStep base-rate MODEL —
       // feeIlRatioKnown stays false for gecko (see the comment block above).
-      feeIlRatioKnown:
-        pool.statsSource === "datapi" ||
-        pool.statsSource === "krystal" ||
-        pool.statsSource === "defillama",
+      feeIlRatioKnown: isFeeMeasuredStatsSource(pool.statsSource),
       binUtilizationKnown: binArray.reservesKnown !== false,
       // Farm APR only flows from the Data API overlay: a pool with a farm but
       // an unknown APR reports 0 (known farm, no rate), non-farm/unknown null.
