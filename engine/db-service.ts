@@ -790,6 +790,21 @@ export const DbLive = (dbPath?: string) =>
             return rows.map(rowToSnapshot);
           }),
 
+        getRecentSnapshots: (poolAddress, startMs, endMs, limit) =>
+          Effect.sync(() => {
+            const rows = queryAll<SqlRawRow>(
+              db,
+              `SELECT * FROM pool_snapshots
+               WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
+               ORDER BY timestamp DESC LIMIT ?`,
+              poolAddress,
+              startMs,
+              endMs,
+              Math.max(0, Math.floor(limit)),
+            );
+            return rows.map(rowToSnapshot).reverse();
+          }),
+
         getObservedPriceRange: (poolAddress, startMs, endMs) =>
           Effect.sync(() => {
             const row = queryOne<{ min_price: number; max_price: number; samples: number }>(

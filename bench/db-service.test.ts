@@ -382,3 +382,41 @@ describe("DbService — getObservedPriceRange", () => {
     expect(result?.rangePct).toBe(0);
   });
 });
+
+describe("DbService — getRecentSnapshots", () => {
+  it("returns the most recent ≤limit rows in-window, ascending (slice(-limit) parity)", () => {
+    const layer = DbLive(":memory:");
+    const now = 1_000_000_000;
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        for (let i = 0; i < 10; i++) {
+          yield* db.saveSnapshot(makeSnapshot("PoolA", now - i * 1000, 1.0 + i));
+        }
+        yield* db.saveSnapshot(makeSnapshot("PoolA", now - 86_400_000, 9.9)); // out of window below
+        const recent = yield* db.getRecentSnapshots!("PoolA", now - 60_000, now, 3);
+        const all = yield* db.getSnapshots("PoolA", now - 60_000, now);
+        return { recent, tail: all.slice(-3) };
+      }),
+      layer,
+    );
+    expect(result.recent.map((s) => s.timestamp)).toEqual(result.tail.map((s) => s.timestamp));
+    expect(result.recent).toHaveLength(3);
+  });
+
+  it("returns fewer than limit when the window has fewer rows, and [] for limit 0", () => {
+    const layer = DbLive(":memory:");
+    const now = 1_000_000_000;
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveSnapshot(makeSnapshot("PoolA", now - 1000, 1.0));
+        const two = yield* db.getRecentSnapshots!("PoolA", now - 60_000, now, 5);
+        const zero = yield* db.getRecentSnapshots!("PoolA", now - 60_000, now, 0);
+        return { two: two.length, zero: zero.length };
+      }),
+      layer,
+    );
+    expect(result).toEqual({ two: 1, zero: 0 });
+  });
+});
