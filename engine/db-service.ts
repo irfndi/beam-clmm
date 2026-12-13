@@ -70,11 +70,6 @@ export interface PositionRecord {
   cumulativeRewardsClaimedUsd: number;
   closedAt: number | null;
   realizedPnlUsd: number | null;
-  /** Legacy fallen-angel fields (feature deleted 2026-12; columns kept so
-   *  existing rows still load — no longer written by new positions). */
-  positionMode?: string | null;
-  tpLadderJson?: string | null;
-  invalidationStopPrice?: number | null;
 }
 
 export type PositionEventType = "ENTER" | "EXIT" | "REBALANCE" | "CLAIM" | "COMPOUND";
@@ -236,9 +231,8 @@ export const DbLive = (dbPath?: string) =>
               entry_signal_snapshot_id,
               entry_price_usd, entry_amount_x_usd, entry_amount_y_usd,
               cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd,
-              closed_at, realized_pnl_usd,
-              position_mode, tp_ladder_json, invalidation_stop_price
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              closed_at, realized_pnl_usd
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -265,13 +259,7 @@ export const DbLive = (dbPath?: string) =>
               cumulative_fees_claimed_usd = excluded.cumulative_fees_claimed_usd,
               cumulative_rewards_claimed_usd = excluded.cumulative_rewards_claimed_usd,
               closed_at = excluded.closed_at,
-              realized_pnl_usd = excluded.realized_pnl_usd,
-              position_mode = COALESCE(excluded.position_mode, positions.position_mode),
-              tp_ladder_json = COALESCE(excluded.tp_ladder_json, positions.tp_ladder_json),
-              invalidation_stop_price = COALESCE(
-                excluded.invalidation_stop_price,
-                positions.invalidation_stop_price
-              )`,
+              realized_pnl_usd = excluded.realized_pnl_usd`,
               pos.positionId,
               pos.poolAddress,
               pos.positionPubKey,
@@ -299,9 +287,6 @@ export const DbLive = (dbPath?: string) =>
               pos.cumulativeRewardsClaimedUsd,
               pos.closedAt,
               pos.realizedPnlUsd,
-              pos.positionMode ?? null,
-              pos.tpLadderJson ?? null,
-              pos.invalidationStopPrice ?? null,
             );
           }),
 
@@ -1793,9 +1778,6 @@ function rowToPosition(row: SqlRawRow): PositionRecord {
     cumulativeRewardsClaimedUsd: Number(row.cumulative_rewards_claimed_usd ?? 0),
     closedAt: toNullableNumber(row.closed_at),
     realizedPnlUsd: toNullableNumber(row.realized_pnl_usd),
-    positionMode: toNullableText(row.position_mode),
-    tpLadderJson: toNullableText(row.tp_ladder_json),
-    invalidationStopPrice: toNullableNumber(row.invalidation_stop_price),
   };
 }
 
