@@ -70,11 +70,10 @@ export interface PositionRecord {
   cumulativeRewardsClaimedUsd: number;
   closedAt: number | null;
   realizedPnlUsd: number | null;
-  /** Fallen-angel position mode: "fallen-angel" when active, else null. */
+  /** Legacy fallen-angel fields (feature deleted 2026-12; columns kept so
+   *  existing rows still load — no longer written by new positions). */
   positionMode?: string | null;
-  /** Serialized TP-ladder JSON (see engine/tp-ladder.ts); null for non-FA. */
   tpLadderJson?: string | null;
-  /** Invalidation stop price; null for non-FA positions. */
   invalidationStopPrice?: number | null;
 }
 

@@ -169,20 +169,4 @@ describe("rule-core adoption", () => {
     expect(result.verdict).toBe("rebalance-needs-params");
     expect(result.decision).toBe(legacy);
   });
-
-  it("carries fallen-angel lifecycle fields onto an adopted EXIT", () => {
-    const result = adoptRuleDecision({
-      legacy: legacyDecision({
-        action: "HOLD",
-        positionMode: "fallen-angel",
-        tpLadderJson: "[]",
-        invalidationStopPrice: 1.5,
-      }),
-      engine: engineDecision("EXIT"),
-      targetPositionId: "pos-7",
-    });
-    expect(result.decision.positionMode).toBe("fallen-angel");
-    expect(result.decision.tpLadderJson).toBe("[]");
-    expect(result.decision.invalidationStopPrice).toBe(1.5);
-  });
 });

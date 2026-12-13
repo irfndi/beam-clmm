@@ -867,7 +867,7 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
   log.warn("    allocation cap) with live confidence formulas + the shared risk kernel.");
   log.warn("    Live-only effects remain unavailable: memory retrieval/persistence,");
   log.warn("    agent proposals, recovery gates, pool cooldowns, token-risk");
-  log.warn("    consults, IL-dominance/W15/fallen-angel exits, and on-chain execution.");
+  log.warn("    consults, IL-dominance/W15 exits, and on-chain execution.");
   log.warn(`  • Each selected pool runs independently with $10K. Total PnL is the`);
   log.warn(`    sum of ${args.pools.length} independent portfolios, not one shared $10K wallet.`);
   log.warn("  • Synthetic bins (all liquiditySupply=1n) make binUtil=1.0");

@@ -22,17 +22,6 @@ function baseConfig(): AppConfig {
     tvlDropExitPct: 0.3,
     maxPerPoolAllocationPct: 0.4,
     maxOpenPositions: 3,
-    fallenAngelEnabled: false,
-    fallenAngelMinTvlUsd: 50_000,
-    fallenAngelMinDrawdownPct: 0.6,
-    fallenAngelMaxDrawdownPct: 0.95,
-    fallenAngelVolBaselineMin: 0.02,
-    fallenAngelVolBaselineMax: 0.35,
-    fallenAngelMaxRugcheckScore: 0.7,
-    fallenAngelMinHolders: 300,
-    fallenAngelMaxTop10HolderPct: 0.5,
-    fallenAngelInvalidationStopPct: 0.25,
-    fallenAngelMaxPositions: 2,
     minBinUtilization: 0.05,
     confidenceThreshold: 0.65,
     stopLossPct: 0.15,
@@ -171,7 +160,7 @@ describe("db-config registry", () => {
 
 describe("parseDbConfigValue", () => {
   it("parses booleans", () => {
-    const spec = { envKey: "X", kind: "boolean", field: "fallenAngelEnabled" } as const;
+    const spec = { envKey: "X", kind: "boolean", field: "alertsEnabled" } as const;
     expect(parseDbConfigValue(spec, "true")).toBe(true);
     expect(parseDbConfigValue(spec, "1")).toBe(true);
     expect(parseDbConfigValue(spec, "false")).toBe(false);
@@ -250,11 +239,11 @@ describe("readDbConfigOverrides + applyDbConfigOverrides", () => {
     const base = baseConfig();
     const overrides = new Map([
       [dbConfigKey("MIN_POOL_TVL_USD"), "12345"],
-      [dbConfigKey("FALLEN_ANGEL_ENABLED"), "true"],
+      [dbConfigKey("ALERTS_ENABLED"), "false"],
     ]);
     const applied = applyDbConfigOverrides(base, overrides);
     expect(applied.minPoolTvlUsd).toBe(12_345);
-    expect(applied.fallenAngelEnabled).toBe(true);
+    expect(applied.alertsEnabled).toBe(false);
     // untouched key keeps its value
     expect(applied.volumeAuthThreshold).toBe(0.7);
   });
@@ -271,9 +260,9 @@ describe("readDbConfigOverrides + applyDbConfigOverrides", () => {
 
   it("skips malformed rows instead of crashing", () => {
     const base = baseConfig();
-    const overrides = new Map([[dbConfigKey("FALLEN_ANGEL_ENABLED"), "definitely"]]);
+    const overrides = new Map([[dbConfigKey("ALERTS_ENABLED"), "definitely"]]);
     const applied = applyDbConfigOverrides(base, overrides);
-    expect(applied.fallenAngelEnabled).toBe(false);
+    expect(applied.alertsEnabled).toBe(true);
     expect(applied.minPoolTvlUsd).toBe(50_000);
   });
 
