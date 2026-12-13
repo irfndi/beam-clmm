@@ -1,0 +1,13 @@
+{
+  "everystate": "0.4.11",
+  "real": "ok",
+  "mutants": {
+    "risk": "NoEnterWhenRiskDenied",
+    "pause": "NoEnterWhilePaused",
+    "entry-gates": "NoEnterWhenEntryGatesFail",
+    "paper": "NoLiveEnterWithoutPaperValidation",
+    "no-reenter": "NoReenterAfterExitThisCycle",
+    "per-pool-cap": "PerPoolCap",
+    "one-enter": "OneEnterPerPoolPerCycle"
+  }
+}
