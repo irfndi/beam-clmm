@@ -905,16 +905,18 @@ export function createTokenRiskProber(
       }
       // Resolved once; shared by sanity (code scan) and upgradable (proxy detection).
       const impl = await resolveImplementation(client, token).catch(() => null);
-      const checks = {
-        sanity: await runCheck(() => checkSanity(client, token, impl)),
-        tax: await runCheck(() => checkTax(client, token, maxTax)),
-        owner: await runCheck(() => checkOwner(client, token)),
-        upgradable: await runCheck(() => checkUpgradable(impl)),
-        // Before sellRoute: the mocked-RPC state assertions expect the
-        // sell-route simulation to remain the LAST eth_simulateV1 request.
-        transferFrom: await runCheck(() => checkTransferFrom(client, token)),
-        sellRoute: await runCheck(() => checkSellRoute(client, token, options?.sellRoute)),
-      };
+      // All six checks are independent (shared inputs are read-only) and
+      // runCheck isolates failures per check, so they run concurrently:
+      // probe latency on a cache miss is the slowest check, not the sum.
+      const [sanity, tax, owner, upgradable, transferFrom, sellRoute] = await Promise.all([
+        runCheck(() => checkSanity(client, token, impl)),
+        runCheck(() => checkTax(client, token, maxTax)),
+        runCheck(() => checkOwner(client, token)),
+        runCheck(() => checkUpgradable(impl)),
+        runCheck(() => checkTransferFrom(client, token)),
+        runCheck(() => checkSellRoute(client, token, options?.sellRoute)),
+      ]);
+      const checks = { sanity, tax, owner, upgradable, transferFrom, sellRoute };
       return {
         token,
         verdict: compositeVerdict(checks),
