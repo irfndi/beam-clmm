@@ -55,7 +55,15 @@ viem does not ship a built-in chain for 4663 — it is defined with
   `engine/adapter-service.ts` (EVM adapter), `engine/evm-token-risk.ts`
   (honeypot/tax/owner/upgradability probes), and `engine/constants.ts`
   (ETH native, USDG, wei reserves). The engine compiles (`tsc --noEmit` exits
-  0) and the full test suite passes (93 files / 1331 tests).
+  0) and the full test suite passes (124 files / 1622 tests, ~31s).
+- **2026-12 hardening sweep** (PRs #24–#53): all dependencies at latest
+  (`@huggingface/transformers` removed — embeddings are deterministic hash
+  vectors only); wire-byte reductions BR-1…BR-13 (DefiLlama/Krystal/Gecko
+  caches+backoffs, multicall dedupe + immutable-field cache, dashboard
+  gzip); dead Solana-era pipelines deleted (Pyth service, freeze/Jupiter
+  overlay, canonical-8f swap encoding); TLA+ decision-dispatch spec in
+  `verification/` checked in CI via Everystate (mutation-gated), plus
+  property/fuzz suites in `bench/property-*.test.ts` / `fuzz-parsers.test.ts`.
 - Renamed: `prism` → `beam` everywhere (env vars `PRISM_*` → `BEAM_*`, config
   dir, CLI binary `beam`, `scripts/beam.sh`, skills, packages).
 - `cli/setup.ts` / `ops/setup.ts` prompt for `BEAM_CHAIN` + `BEAM_BASE_RPC_URL` (Robinhood `ROBINHOOD_RPC_URL` secondary).
