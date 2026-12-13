@@ -366,12 +366,14 @@ async function getStorageAtSafe(
   }
 }
 
-/** Resolve the code that actually implements the token's logic. */
+/** Resolve the code that actually implements the token's logic. The caller
+ *  passes the already-fetched token code (BR-12: assess() shares one
+ *  eth_getCode between implementation resolution and the sanity check). */
 async function resolveImplementation(
   client: PublicClient,
   token: Address,
+  code: Hex | null,
 ): Promise<ResolvedImpl | null> {
-  const code = await getCodeSafe(client, token);
   if (!code || code === "0x") return null;
 
   const implSlot = await getStorageAtSafe(client, token, ERC1967_IMPLEMENTATION_SLOT);
@@ -541,8 +543,8 @@ async function checkSanity(
   client: PublicClient,
   token: Address,
   impl: ResolvedImpl | null,
+  code: Hex | null,
 ): Promise<CheckResult<SanityDetail>> {
-  const code = await getCodeSafe(client, token);
   if (!code || code === "0x") {
     return {
       status: "fail",
@@ -903,13 +905,14 @@ export function createTokenRiskProber(
           checks: skippedChecks("risk assessment disabled"),
         };
       }
-      // Resolved once; shared by sanity (code scan) and upgradable (proxy detection).
-      const impl = await resolveImplementation(client, token).catch(() => null);
+      // Token code fetched once; shared by implementation resolution and sanity.
+      const tokenCode = await getCodeSafe(client, token);
+      const impl = await resolveImplementation(client, token, tokenCode).catch(() => null);
       // All six checks are independent (shared inputs are read-only) and
       // runCheck isolates failures per check, so they run concurrently:
       // probe latency on a cache miss is the slowest check, not the sum.
       const [sanity, tax, owner, upgradable, transferFrom, sellRoute] = await Promise.all([
-        runCheck(() => checkSanity(client, token, impl)),
+        runCheck(() => checkSanity(client, token, impl, tokenCode)),
         runCheck(() => checkTax(client, token, maxTax)),
         runCheck(() => checkOwner(client, token)),
         runCheck(() => checkUpgradable(impl)),
