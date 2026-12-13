@@ -1481,8 +1481,6 @@ export const AdapterLive = Layer.effect(
       getContract({ address, abi: erc20Abi, client: { public: publicClient } });
     const v3Factory = () =>
       getContract({ address: V3_FACTORY, abi: v3FactoryAbi, client: { public: publicClient } });
-    const v3Pool = (address: Address) =>
-      getContract({ address, abi: v3PoolAbi, client: { public: publicClient } });
     const v3Npm = () =>
       getContract({ address: V3_NPM, abi: v3NpmAbi, client: { public: publicClient } });
     const multicall3 = () =>
@@ -1829,17 +1827,87 @@ export const AdapterLive = Layer.effect(
       return getDecimals(isNative(mint) ? WETH9 : getAddress(mint));
     }
 
-    /** On-chain pool state for a v3 pool (address) — feeds the pure builders. */
+    /** On-chain pool state for a v3 pool (address) — feeds the pure builders.
+     *  BR-6: ONE aggregate3 multicall instead of six parallel single reads
+     *  (6 requests → 1 per call; this sits on hot mark/verify paths).
+     *  Warm calls also reuse the BR-2 immutable cache (token0/token1/
+     *  tickSpacing), fetching only fee/slot0/liquidity. Any subcall failure
+     *  rejects the whole read, matching the previous Promise.all semantics. */
     async function v3PoolQuoteState(poolAddress: Address): Promise<PoolQuoteState> {
-      const c = v3Pool(poolAddress);
-      const [token0, token1, fee, tickSpacing, slot0, liquidity] = await Promise.all([
-        c.read.token0(),
-        c.read.token1(),
-        c.read.fee(),
-        c.read.tickSpacing(),
-        c.read.slot0(),
-        c.read.liquidity(),
-      ]);
+      const poolKey = poolAddress.toLowerCase();
+      const cached = v3ImmutableCache.get(poolKey);
+      const names: ReadonlyArray<"token0" | "token1" | "fee" | "tickSpacing" | "slot0" | "liquidity"> =
+        cached
+          ? ["fee", "slot0", "liquidity"]
+          : ["token0", "token1", "fee", "tickSpacing", "slot0", "liquidity"];
+      const results = await aggregate3Read(
+        names.map((functionName) => ({
+          target: poolAddress,
+          allowFailure: true,
+          callData: encodeFunctionData({ abi: v3PoolAbi, functionName }),
+        })),
+      );
+      const byName = new Map<string, (typeof results)[number]>();
+      names.forEach((name, i) => {
+        const result = results[i];
+        if (result !== undefined) byName.set(name, result);
+      });
+      const failed = names.filter((name) => {
+        const r = byName.get(name);
+        return r === undefined || !r.success;
+      });
+      if (failed.length > 0) {
+        throw new Error(
+          `v3PoolQuoteState: ${failed.join(",")} read failed for ${poolAddress}`,
+        );
+      }
+      const must = (name: string): (typeof results)[number] => {
+        const r = byName.get(name);
+        if (r === undefined || !r.success) {
+          throw new Error(`v3PoolQuoteState: ${name} read failed for ${poolAddress}`);
+        }
+        return r;
+      };
+      const slot0 = decodeFunctionResult({
+        abi: v3PoolAbi,
+        functionName: "slot0",
+        data: must("slot0").returnData,
+      });
+      const fee = decodeFunctionResult({
+        abi: v3PoolAbi,
+        functionName: "fee",
+        data: must("fee").returnData,
+      });
+      const liquidity = decodeFunctionResult({
+        abi: v3PoolAbi,
+        functionName: "liquidity",
+        data: must("liquidity").returnData,
+      });
+      let token0: Address;
+      let token1: Address;
+      let tickSpacing: number;
+      if (cached !== undefined) {
+        token0 = cached.token0;
+        token1 = cached.token1;
+        tickSpacing = cached.tickSpacing;
+      } else {
+        token0 = decodeFunctionResult({
+          abi: v3PoolAbi,
+          functionName: "token0",
+          data: must("token0").returnData,
+        });
+        token1 = decodeFunctionResult({
+          abi: v3PoolAbi,
+          functionName: "token1",
+          data: must("token1").returnData,
+        });
+        tickSpacing = decodeFunctionResult({
+          abi: v3PoolAbi,
+          functionName: "tickSpacing",
+          data: must("tickSpacing").returnData,
+        });
+        v3ImmutableCache.set(poolKey, { token0, token1, tickSpacing });
+      }
       const [token0Decimals, token1Decimals] = await Promise.all([
         tokenDecimalsOf(token0),
         tokenDecimalsOf(token1),
