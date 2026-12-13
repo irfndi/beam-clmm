@@ -207,4 +207,21 @@ describe("cli/lockfile", () => {
     const found = findRunningEngineProcess(spawner);
     expect(found?.pid).toBe(process.pid + 1);
   });
+
+  // Merged from lockfile.test.ts (duplicate file, deleted in the test purge):
+  // the Windows and ps-failure cases existed nowhere else in the suite.
+  it("findRunningEngineProcess returns null on Windows", () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      expect(findRunningEngineProcess()).toBeNull();
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("findRunningEngineProcess returns null when ps cannot be run", () => {
+    const spawner = () => ({ error: new Error("ENOENT") });
+    expect(findRunningEngineProcess(spawner)).toBeNull();
+  });
 });

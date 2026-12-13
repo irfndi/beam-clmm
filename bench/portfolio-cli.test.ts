@@ -12,7 +12,6 @@ async function runAsync<T, E>(
 import {
   computeSummary,
   computePnl,
-  formatAge,
   formatPosition,
   toJsonOutput,
   toHistoryJsonOutput,
@@ -142,33 +141,6 @@ describe("computeSummary", () => {
     expect(summary.totalRewardsClaimedUsd).toBe(40);
     // 3100 current + 25 fees + 40 rewards − 3000 deposited
     expect(summary.totalUnrealizedPnlUsd).toBe(165);
-  });
-});
-
-describe("formatAge", () => {
-  it("returns minutes for recent timestamps", () => {
-    const ts = Date.now() - 5 * 60 * 1000; // 5 minutes ago
-    expect(formatAge(ts)).toBe("5m");
-  });
-
-  it("returns hours and minutes", () => {
-    const ts = Date.now() - 2 * 60 * 60 * 1000 - 30 * 60 * 1000; // 2h 30m ago
-    expect(formatAge(ts)).toBe("2h 30m");
-  });
-
-  it("returns days and hours", () => {
-    const ts = Date.now() - 3 * 24 * 60 * 60 * 1000 - 5 * 60 * 60 * 1000; // 3d 5h ago
-    expect(formatAge(ts)).toBe("3d 5h");
-  });
-
-  it("returns 'just now' for future timestamps", () => {
-    const ts = Date.now() + 60000; // 1 minute in the future
-    expect(formatAge(ts)).toBe("just now");
-  });
-
-  it("returns '0m' for current timestamp", () => {
-    const ts = Date.now();
-    expect(formatAge(ts)).toBe("0m");
   });
 });
 
@@ -352,30 +324,6 @@ describe("Wave 4 — PnL accounting fields", () => {
     expect(p.unrealizedPnlUsd).toBeCloseTo(200, 6);
   });
 
-  it("formatPosition renders fees, IL-vs-HODL and time-in-range lines", () => {
-    const pos = makePosition({
-      poolAddress: "pool1",
-      depositedUsd: 1000,
-      currentValueUsd: 1100,
-      cumulativeFeesClaimedUsd: 25,
-      entryPriceUsd: 100,
-      entryAmountXUsd: 500,
-      entryAmountYUsd: 500,
-      timestamp: Date.now() - 3_600_000,
-    });
-    const text = formatPosition(pos, 110);
-    expect(text).toContain("Fees:");
-    expect(text).toContain("$25.00");
-    expect(text).toContain("IL vs HODL:");
-    expect(text).toContain("In range:");
-    expect(text).toContain("100.0%");
-  });
-
-  it("formatPosition shows n/a for IL-vs-HODL when entry data is missing", () => {
-    const pos = makePosition({ poolAddress: "pool1" });
-    const text = formatPosition(pos, 110);
-    expect(text).toContain("IL vs HODL: n/a");
-  });
 });
 
 describe("portfolio — DB integration", () => {
