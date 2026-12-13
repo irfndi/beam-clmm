@@ -11,6 +11,7 @@ import {
   processSettlementJobs,
   resolvePersistenceFailedPause,
   safetyPauseBlockReason,
+  scheduledCycleDelayMs,
   decayExecutionFailureCounter,
   shouldAutoResolveDailyDrawdownPause,
   shouldAutoResolveExecutionFailuresPause,
@@ -384,6 +385,22 @@ describe("autonomous token runtime policy", () => {
       ),
     ).toBeNull();
     expect(writes).toBe(0);
+  });
+
+  it("scheduler delay backs off exponentially on consecutive failures, capped (healthy = scan interval)", () => {
+    // Healthy: unchanged cadence.
+    expect(scheduledCycleDelayMs(120_000, 0)).toBe(120_000);
+    expect(scheduledCycleDelayMs(120_000, -3)).toBe(120_000);
+    // Failures: exponential from the scan interval.
+    expect(scheduledCycleDelayMs(120_000, 1)).toBe(240_000);
+    expect(scheduledCycleDelayMs(120_000, 2)).toBe(480_000);
+    expect(scheduledCycleDelayMs(120_000, 3)).toBe(960_000);
+    // Cap at 30m regardless of failure count (no overflow games).
+    expect(scheduledCycleDelayMs(120_000, 4)).toBe(1_800_000);
+    expect(scheduledCycleDelayMs(120_000, 1000)).toBe(1_800_000);
+    // A scan interval above the cap is never shortened by backoff.
+    expect(scheduledCycleDelayMs(3_600_000, 5)).toBe(3_600_000);
+    expect(scheduledCycleDelayMs(3_600_000, 0)).toBe(3_600_000);
   });
 
   it("a quiet cycle decays the failure counter so a stale breach cannot re-arm (issue #182 review)", () => {

@@ -222,6 +222,7 @@ import {
   processSettlementJobs,
   safetyPauseBlockReason,
   resolvePersistenceFailedPause,
+  scheduledCycleDelayMs,
   shouldAutoResolveDailyDrawdownPause,
   shouldAutoResolveExecutionFailuresPause,
   decayExecutionFailureCounter,
@@ -11248,6 +11249,7 @@ export const program = Effect.gen(function* () {
   yield* runScanCycle();
 
   let shuttingDown = false;
+  let consecutiveCycleFailures = 0;
   const runScheduledCycle = Effect.gen(function* () {
     if (shuttingDown) return;
     if (reconcileRequestedPools.size > 0) {
@@ -11278,19 +11280,32 @@ export const program = Effect.gen(function* () {
     yield* runScanCycle();
     yield* assessMarketStressLoggingOnly();
     yield* assessLvrEdgeLoggingOnly();
+    consecutiveCycleFailures = 0;
   }).pipe(
     // The cycle body is typed `never`-failing, so the only way a cycle can
     // report a problem is a defect (a thrown error). `catchCause` keeps the
     // log line meaningful and lets the scheduler survive instead of dying.
+    // Failures feed the scheduler backoff below (a persistent DB/RPC outage
+    // must not retry at full scan rate forever).
     Effect.catchCause((cause) =>
       Effect.sync(() => {
-        console.error("Cycle error:", Cause.squash(cause));
+        consecutiveCycleFailures++;
+        console.error("Cycle error:", Cause.squash(cause), {
+          consecutiveCycleFailures,
+          nextDelayMs: scheduledCycleDelayMs(config.scanIntervalMs, consecutiveCycleFailures),
+        });
       }),
     ),
   );
 
   const schedulerFiber = yield* Effect.forkChild(
-    Effect.forever(Effect.sleep(config.scanIntervalMs).pipe(Effect.andThen(runScheduledCycle))),
+    Effect.forever(
+      Effect.suspend(() =>
+        Effect.sleep(scheduledCycleDelayMs(config.scanIntervalMs, consecutiveCycleFailures)).pipe(
+          Effect.andThen(runScheduledCycle),
+        ),
+      ),
+    ),
   );
   // The signal handlers run outside the effect runtime, so the shutdown fork
   // must be handed the live context explicitly (a bare runFork would rebuild
