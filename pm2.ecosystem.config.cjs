@@ -43,6 +43,8 @@ const common = {
   autorestart: true,
   restart_delay: 5000,
   max_restarts: 20,
+  // 2GB-host budget (#23): restart before RSS can crowd out the sibling app.
+  max_memory_restart: "900M",
   exp_backoff_restart_delay: 100,
   merge_logs: true,
   time: true,
