@@ -476,11 +476,11 @@ function isUnpriceableEntry(amount0: bigint, amount1: bigint): boolean {
 }
 
 /** Uniswap tick → price of token1 in token0 (1.0001^tick). */
-function tickToPrice(tick: number): number {
+export function tickToPrice(tick: number): number {
   return Math.pow(1.0001, tick);
 }
 
-function sqrtPriceX96ToPrice(sqrtPriceX96: bigint): number {
+export function sqrtPriceX96ToPrice(sqrtPriceX96: bigint): number {
   const ratio = Number(sqrtPriceX96) / 2 ** 96;
   return ratio * ratio;
 }
