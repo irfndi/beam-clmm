@@ -762,19 +762,26 @@ describe("evm-token-risk decision paths (mocked RPC)", () => {
         .flatMap((p) => p.blockStateCalls.flatMap((b) => Object.entries(b.stateOverrides ?? {}))),
     );
     expect(stateEntries.length).toBeGreaterThan(0);
-    // The sell-route simulation is the LAST eth_simulateV1 request.
-    const [, entry] = stateEntries[stateEntries.length - 1]!;
-    expect(entry.stateDiff).toBeUndefined();
-    expect(entry.state).toBeDefined();
+    // No entry may use stateDiff (funding via `state` only).
+    for (const [, entry] of stateEntries) {
+      expect(entry.stateDiff).toBeUndefined();
+    }
+    // Checks run concurrently, so identify the sell-route simulation by its
+    // probe->pool allowance override instead of request order.
+    const entry = stateEntries.find(
+      ([, candidate]) => candidate.state?.[allowanceKeyStd(PROBE, POOL, 0)] !== undefined,
+    )?.[1];
+    expect(entry).toBeDefined();
+    expect(entry!.state).toBeDefined();
     // standard packing balance key for the probe
-    expect(entry.state?.[stdKey(PROBE, 0)]).toBe(numberToHex(amountIn, { size: 32 }));
+    expect(entry!.state?.[stdKey(PROBE, 0)]).toBe(numberToHex(amountIn, { size: 32 }));
     // padded packing variant (covers exotic layouts like 4663's WETH)
-    expect(entry.state?.[paddedKey(PROBE, 0)]).toBe(numberToHex(amountIn, { size: 32 }));
+    expect(entry!.state?.[paddedKey(PROBE, 0)]).toBe(numberToHex(amountIn, { size: 32 }));
     // allowance from probe → pool (router transferFrom path)
-    expect(entry.state?.[allowanceKeyStd(PROBE, POOL, 0)]).toBe(
+    expect(entry!.state?.[allowanceKeyStd(PROBE, POOL, 0)]).toBe(
       numberToHex(amountIn, { size: 32 }),
     );
-    expect(entry.state?.[allowanceKeyPadded(PROBE, POOL, 0)]).toBe(
+    expect(entry!.state?.[allowanceKeyPadded(PROBE, POOL, 0)]).toBe(
       numberToHex(amountIn, { size: 32 }),
     );
   });
