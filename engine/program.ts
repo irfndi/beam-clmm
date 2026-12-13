@@ -7299,15 +7299,32 @@ export const program = Effect.gen(function* () {
       > =>
         Effect.gen(function* () {
           const snapshotTimestamp = snapshotBucketTimestamp(pool.timestamp);
-          const previousSnapshots = yield* (
-            db
-              .getSnapshots(
-                poolAddress,
-                snapshotTimestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
-                snapshotTimestamp - 1,
-              )
-              // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<PoolSnapshot>))
+          // Perf: in normal mode the only consumers of the 26h window read
+          // the last row + the row `lookback` back (depeg/drain reference),
+          // so fetch just the most recent `lookback` rows (SQL LIMIT)
+          // instead of materializing up to ~6k rows at challenge cadence.
+          // Challenge mode keeps the full window: avgFeeYieldPct averages
+          // every row in it. Fakes without getRecentSnapshots slice locally.
+          const drainLookback = Math.max(
+            1,
+            Math.floor(config.liquidityDrainLookbackSnapshots ?? 2),
+          );
+          const windowStart = snapshotTimestamp - PREVIOUS_SNAPSHOT_WINDOW_MS;
+          const windowEnd = snapshotTimestamp - 1;
+          const getRecent = db.getRecentSnapshots;
+          const fetchWindow =
+            config.challengeMode === true || getRecent === undefined
+              ? db
+                  .getSnapshots(poolAddress, windowStart, windowEnd)
+                  .pipe(
+                    Effect.map((rows) =>
+                      config.challengeMode === true ? rows : rows.slice(-drainLookback),
+                    ),
+                  )
+              : getRecent(poolAddress, windowStart, windowEnd, drainLookback);
+          const previousSnapshots = yield* fetchWindow.pipe(
+            // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
+            Effect.orElseSucceed(() => [] as ReadonlyArray<PoolSnapshot>),
           );
           const previousSnapshot =
             previousSnapshots.length > 0

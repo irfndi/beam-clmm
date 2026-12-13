@@ -1158,6 +1158,15 @@ export interface DbApi {
     startMs: number,
     endMs: number,
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+  /** Most recent ≤limit snapshots in [startMs, endMs], ascending — same row
+   *  set as getSnapshots(...).slice(-limit) without materializing the whole
+   *  window. Optional: fakes that omit it fall back to getSnapshots+slice. */
+  readonly getRecentSnapshots?: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
   readonly getSnapshotPools: () => Effect.Effect<ReadonlyArray<string>, Error>;
   /** Pools with the most snapshots since `sinceMs`, best first (one local SQL
    *  GROUP BY — no RPC). Feeds the market-stress monitor's universe pick. */
