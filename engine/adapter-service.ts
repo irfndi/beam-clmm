@@ -619,13 +619,40 @@ export function usdToAtomic(usd: number, priceUsd: number, decimals: number): bi
   return BigInt(Math.floor((usd / priceUsd) * 10 ** decimals));
 }
 
+const MIN_USABLE_TICK = -887272;
+const MAX_USABLE_TICK = 887272;
+
+/** Snap a tick onto the spacing grid INSIDE the Uniswap domain. The SDK's
+ *  nearestUsableTick throws `Invariant failed: TICK_BOUND` outside
+ *  [-887272, 887272]; builders must clamp first (property-pinned in
+ *  bench/property-ticks.test.ts). */
+function clampToUsableDomain(tick: number, tickSpacing: number): number {
+  const minUsable = Math.ceil(MIN_USABLE_TICK / tickSpacing) * tickSpacing;
+  const maxUsable = Math.floor(MAX_USABLE_TICK / tickSpacing) * tickSpacing;
+  const clamped = Math.min(MAX_USABLE_TICK, Math.max(MIN_USABLE_TICK, tick));
+  return Math.min(maxUsable, Math.max(minUsable, nearestUsableTick(clamped, tickSpacing)));
+}
+
+/** Clamp both bounds into the domain and guarantee strict ordering by
+ *  stepping inward at a domain edge instead of collapsing to one tick. */
+function clampTickRange(lower: number, upper: number, tickSpacing: number): TickRange {
+  const maxUsable = Math.floor(MAX_USABLE_TICK / tickSpacing) * tickSpacing;
+  let tickLower = clampToUsableDomain(lower, tickSpacing);
+  let tickUpper = clampToUsableDomain(upper, tickSpacing);
+  if (tickUpper <= tickLower) {
+    if (tickLower < maxUsable) {
+      tickUpper = tickLower + tickSpacing;
+    } else {
+      tickLower = tickUpper - tickSpacing;
+    }
+  }
+  return { tickLower, tickUpper };
+}
+
 /** Half-width tick range (±rangeBps) around the current tick, spacing-aligned. */
 export function tickRangeAround(tick: number, tickSpacing: number, rangeBps = 500): TickRange {
   const half = Math.round(Math.log(1 + rangeBps / 10_000) / Math.log(1.0001));
-  return {
-    tickLower: nearestUsableTick(tick - half, tickSpacing),
-    tickUpper: nearestUsableTick(tick + half, tickSpacing),
-  };
+  return clampTickRange(tick - half, tick + half, tickSpacing);
 }
 
 /** Snap caller tick bounds onto usable spacing; empty when unordered/non-finite. */
@@ -643,12 +670,7 @@ export function usableTickRangeOverride(
   ) {
     return {};
   }
-  let tickLower = nearestUsableTick(lowerBinId, tickSpacing);
-  let tickUpper = nearestUsableTick(upperBinId, tickSpacing);
-  if (tickUpper <= tickLower) {
-    tickUpper = tickLower + tickSpacing;
-  }
-  return { tickLower, tickUpper };
+  return clampTickRange(lowerBinId, upperBinId, tickSpacing);
 }
 
 /**
@@ -678,20 +700,18 @@ export function singleSidedTickRange(args: {
   if (side === "token0") {
     // Entirely above active tick: tickLower >= current (strictly > active for
     // usable boundaries — use nearest usable at/above current+spacing).
-    let tickLower = nearestUsableTick(tickCurrent + tickSpacing, tickSpacing);
+    // Bounds are domain-clamped: at the domain edge no strictly-above range
+    // exists, and clampTickRange steps inward rather than collapsing.
+    let tickLower = clampToUsableDomain(tickCurrent + tickSpacing, tickSpacing);
     if (tickLower <= tickCurrent) tickLower += tickSpacing;
-    let tickUpper = tickLower + width;
-    tickUpper = nearestUsableTick(tickUpper, tickSpacing);
-    if (tickUpper <= tickLower) tickUpper = tickLower + tickSpacing;
-    return { tickLower, tickUpper };
+    const tickUpper = clampToUsableDomain(tickLower + width, tickSpacing);
+    return clampTickRange(tickLower, tickUpper, tickSpacing);
   }
   // token1-only: entirely below active tick
-  let tickUpper = nearestUsableTick(tickCurrent - tickSpacing, tickSpacing);
+  let tickUpper = clampToUsableDomain(tickCurrent - tickSpacing, tickSpacing);
   if (tickUpper >= tickCurrent) tickUpper -= tickSpacing;
-  let tickLower = tickUpper - width;
-  tickLower = nearestUsableTick(tickLower, tickSpacing);
-  if (tickLower >= tickUpper) tickLower = tickUpper - tickSpacing;
-  return { tickLower, tickUpper };
+  const tickLower = clampToUsableDomain(tickUpper - width, tickSpacing);
+  return clampTickRange(tickLower, tickUpper, tickSpacing);
 }
 
 /**
