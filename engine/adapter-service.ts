@@ -2052,8 +2052,14 @@ export const AdapterLive = Layer.effect(
               ]),
             ).catch(() => null)
           : null;
-      const v3States = await v3PoolStates(v3).catch(() => new Map<string, PoolState>());
-      const v3Bins = await v3BinArrays(v3).catch(() => new Map<string, BinArray | null>());
+      // BR-2: ONE core multicall shared by both builders (previously each
+      // re-ran v3PoolCoreStates — 2x identical aggregate3 payloads), and the
+      // builders run concurrently (independent RPC fans: prices vs TickLens).
+      const v3Core = await v3PoolCoreStates(v3).catch(() => new Map<string, V3PoolCoreState>());
+      const [v3States, v3Bins] = await Promise.all([
+        v3PoolStatesFromCore(v3Core).catch(() => new Map<string, PoolState>()),
+        v3BinArraysFromCore(v3, v3Core).catch(() => new Map<string, BinArray | null>()),
+      ]);
       for (const [i, entry] of resolvedV4.entries()) {
         const slot0Result = v4Results?.[i * 2];
         const liquidityResult = v4Results?.[i * 2 + 1];
@@ -3185,81 +3191,126 @@ export const AdapterLive = Layer.effect(
       return bestPriceFromCandidates(candidates, mint, wethUsd, mintAddr);
     }
 
+    interface V3PoolCoreState {
+      token0: Address;
+      token1: Address;
+      tickSpacing: number;
+      slot0: readonly [bigint, number, number, number, number, number, boolean];
+      liquidity: bigint;
+    }
+
+    interface V3ImmutablePoolFields {
+      readonly token0: Address;
+      readonly token1: Address;
+      readonly tickSpacing: number;
+    }
+
+    // BR-2: token0/token1/tickSpacing are immutable per pool (set at factory
+    // creation). Cache after the first successful read; warm cycles fetch
+    // only slot0+liquidity (2 of 5 subcalls per pool). Mirrors decimalsCache.
+    const v3ImmutableCache = new Map<string, V3ImmutablePoolFields>();
+
+    function decodeImmutableFields(
+      token0Result: { readonly success: boolean; readonly returnData: `0x${string}` } | undefined,
+      token1Result: { readonly success: boolean; readonly returnData: `0x${string}` } | undefined,
+      spacingResult: { readonly success: boolean; readonly returnData: `0x${string}` } | undefined,
+    ): V3ImmutablePoolFields | null {
+      if (
+        token0Result === undefined ||
+        !token0Result.success ||
+        token1Result === undefined ||
+        !token1Result.success ||
+        spacingResult === undefined ||
+        !spacingResult.success
+      ) {
+        return null;
+      }
+      return {
+        token0: decodeFunctionResult({
+          abi: v3PoolAbi,
+          functionName: "token0",
+          data: token0Result.returnData,
+        }),
+        token1: decodeFunctionResult({
+          abi: v3PoolAbi,
+          functionName: "token1",
+          data: token1Result.returnData,
+        }),
+        tickSpacing: decodeFunctionResult({
+          abi: v3PoolAbi,
+          functionName: "tickSpacing",
+          data: spacingResult.returnData,
+        }),
+      };
+    }
+
     /** Core v3 pool state for MANY pools: all pools' (token0, token1,
      *  tickSpacing, slot0, liquidity) in ONE aggregate3 round trip (was one
      *  multicall per pool), decoded once and shared between the PoolState
      *  and BinArray builders. Pools whose reads fail are absent from the
      *  result — callers treat that as a skip, never as "pool gone". */
-    async function v3PoolCoreStates(poolAddresses: ReadonlyArray<Address>): Promise<
-      ReadonlyMap<
-        string,
-        {
-          token0: Address;
-          token1: Address;
-          tickSpacing: number;
-          slot0: readonly [bigint, number, number, number, number, number, boolean];
-          liquidity: bigint;
-        }
-      >
-    > {
+    async function v3PoolCoreStates(
+      poolAddresses: ReadonlyArray<Address>,
+    ): Promise<ReadonlyMap<string, V3PoolCoreState>> {
       if (poolAddresses.length === 0) return new Map();
-      const calls = ["token0", "token1", "tickSpacing", "slot0", "liquidity"] as const;
+      type CallName = "token0" | "token1" | "tickSpacing" | "slot0" | "liquidity";
+      const allCalls: ReadonlyArray<CallName> = [
+        "token0",
+        "token1",
+        "tickSpacing",
+        "slot0",
+        "liquidity",
+      ];
+      const plans = poolAddresses.map((poolAddress) => {
+        const key = poolAddress.toLowerCase();
+        const cached = v3ImmutableCache.get(key);
+        const names: ReadonlyArray<CallName> = cached ? ["slot0", "liquidity"] : allCalls;
+        return { poolAddress, key, cached, names };
+      });
       const results = await aggregate3Read(
-        poolAddresses.flatMap((poolAddress) =>
-          calls.map((functionName) => ({
+        plans.flatMap(({ poolAddress, names }) =>
+          names.map((functionName) => ({
             target: poolAddress,
             allowFailure: true,
             callData: encodeFunctionData({ abi: v3PoolAbi, functionName }),
           })),
         ),
       );
-      const states = new Map<
-        string,
-        {
-          token0: Address;
-          token1: Address;
-          tickSpacing: number;
-          slot0: readonly [bigint, number, number, number, number, number, boolean];
-          liquidity: bigint;
+      const states = new Map<string, V3PoolCoreState>();
+      let offset = 0;
+      for (const plan of plans) {
+        const byName = new Map<CallName, (typeof results)[number]>();
+        for (const name of plan.names) {
+          const result = results[offset++];
+          if (result !== undefined) byName.set(name, result);
         }
-      >();
-      for (const [index, poolAddress] of poolAddresses.entries()) {
-        const base = index * calls.length;
-        const token0Result = results[base];
-        const token1Result = results[base + 1];
-        const spacingResult = results[base + 2];
-        const slot0Result = results[base + 3];
-        const liquidityResult = results[base + 4];
+        const slot0Result = byName.get("slot0");
+        const liquidityResult = byName.get("liquidity");
         if (
-          token0Result === undefined ||
-          token1Result === undefined ||
-          spacingResult === undefined ||
           slot0Result === undefined ||
-          liquidityResult === undefined ||
-          !token0Result.success ||
-          !token1Result.success ||
-          !spacingResult.success ||
           !slot0Result.success ||
+          liquidityResult === undefined ||
           !liquidityResult.success
         ) {
           continue;
         }
-        states.set(poolAddress.toLowerCase(), {
-          token0: decodeFunctionResult({
-            abi: v3PoolAbi,
-            functionName: "token0",
-            data: token0Result.returnData,
-          }),
-          token1: decodeFunctionResult({
-            abi: v3PoolAbi,
-            functionName: "token1",
-            data: token1Result.returnData,
-          }),
-          tickSpacing: decodeFunctionResult({
-            abi: v3PoolAbi,
-            functionName: "tickSpacing",
-            data: spacingResult.returnData,
-          }),
+        let immutable = plan.cached;
+        if (immutable === undefined) {
+          const decoded = decodeImmutableFields(
+            byName.get("token0"),
+            byName.get("token1"),
+            byName.get("tickSpacing"),
+          );
+          if (decoded === null) {
+            continue;
+          }
+          immutable = decoded;
+          v3ImmutableCache.set(plan.key, immutable);
+        }
+        states.set(plan.key, {
+          token0: immutable.token0,
+          token1: immutable.token1,
+          tickSpacing: immutable.tickSpacing,
           slot0: decodeFunctionResult({
             abi: v3PoolAbi,
             functionName: "slot0",
@@ -3313,8 +3364,16 @@ export const AdapterLive = Layer.effect(
       poolAddresses: ReadonlyArray<Address>,
     ): Promise<ReadonlyMap<string, BinArray | null>> {
       if (poolAddresses.length === 0) return new Map();
-      const coreStates = await v3PoolCoreStates(poolAddresses);
+      return v3BinArraysFromCore(poolAddresses, await v3PoolCoreStates(poolAddresses));
+    }
+
+    async function v3BinArraysFromCore(
+      poolAddresses: ReadonlyArray<Address>,
+      coreStates: ReadonlyMap<string, V3PoolCoreState>,
+    ): Promise<ReadonlyMap<string, BinArray | null>> {
+      if (poolAddresses.length === 0) return new Map();
       const lensTargets = poolAddresses.filter((p) => coreStates.has(p.toLowerCase()));
+      const lensIndexByPool = new Map(lensTargets.map((p, i) => [p.toLowerCase(), i]));
       // Per-pool word window around that pool's OWN active tick: [w-1, w, w+1]
       // where w = activeTick >> 8 (TickLens bitmap words hold 256 ticks).
       const WORDS_PER_POOL = 3;
@@ -3343,7 +3402,7 @@ export const AdapterLive = Layer.effect(
         }
         const activeTick = Number(core.slot0[1]);
         const bins: BinData[] = [];
-        const lensBase = lensTargets.findIndex((p) => p.toLowerCase() === key) * WORDS_PER_POOL;
+        const lensBase = (lensIndexByPool.get(key) ?? -1) * WORDS_PER_POOL;
         bins.push(
           ...collectBinsFromWords(
             // SAFETY: aggregate3Read returns the shared multicall result union;
@@ -3392,7 +3451,13 @@ export const AdapterLive = Layer.effect(
       poolAddresses: ReadonlyArray<Address>,
     ): Promise<ReadonlyMap<string, PoolState>> {
       if (poolAddresses.length === 0) return new Map();
-      const coreStates = await v3PoolCoreStates(poolAddresses);
+      return v3PoolStatesFromCore(await v3PoolCoreStates(poolAddresses));
+    }
+
+    async function v3PoolStatesFromCore(
+      coreStates: ReadonlyMap<string, V3PoolCoreState>,
+    ): Promise<ReadonlyMap<string, PoolState>> {
+      if (coreStates.size === 0) return new Map();
       const out = new Map<string, PoolState>();
       const tokenSet = new Set<string>();
       for (const core of coreStates.values()) {
@@ -3403,6 +3468,15 @@ export const AdapterLive = Layer.effect(
       await Promise.all(
         [...tokenSet].map(async (mint) => {
           priceByMint.set(mint, await priceUsd(mint).catch(() => 0));
+          return undefined;
+        }),
+      );
+      // BR-2 (perf): decimals batched like prices (was: 2 sequential awaits
+      // per pool inside the build loop — serial RPCs on cache miss).
+      const decimalsByMint = new Map<string, number>();
+      await Promise.all(
+        [...tokenSet].map(async (mint) => {
+          decimalsByMint.set(mint, await tokenDecimalsOf(mint).catch(() => 0));
           return undefined;
         }),
       );
@@ -3432,8 +3506,8 @@ export const AdapterLive = Layer.effect(
           activeBinId: tick,
           binStep: core.tickSpacing,
           currentPrice: tickToPrice(tick),
-          tokenXDecimals: await tokenDecimalsOf(core.token0).catch(() => 0),
-          tokenYDecimals: await tokenDecimalsOf(core.token1).catch(() => 0),
+          tokenXDecimals: decimalsByMint.get(core.token0.toLowerCase()) ?? 0,
+          tokenYDecimals: decimalsByMint.get(core.token1.toLowerCase()) ?? 0,
           tokenXPriceUsd: price0,
           tokenYPriceUsd: price1,
           liquidity: core.liquidity,
