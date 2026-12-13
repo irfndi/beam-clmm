@@ -68,8 +68,13 @@ viem does not ship a built-in chain for 4663 — it is defined with
   dir, CLI binary `beam`, `scripts/beam.sh`, skills, packages).
 - `cli/setup.ts` / `ops/setup.ts` prompt for `BEAM_CHAIN` + `BEAM_BASE_RPC_URL` (Robinhood `ROBINHOOD_RPC_URL` secondary).
 - Deployment: pm2 profiles in `pm2.ecosystem.config.cjs` on the self-hosted
-  VPS (`beam-base`, `beam-base-live`, `beam-robinhood`), driving
-  `scripts/beam-pm2.sh`. State is SQLite under `.data/multichain/`; the
+  VPS (`beam-base`, `beam-base-live` only — Robinhood Chain remains a
+  registered chain in `engine/chain-registry.ts` but has no pm2 profile;
+  the old host-side `beam-robinhood` app was a zombie duplicate paper
+  agent and was stopped, see #21), driving
+  `scripts/beam-pm2.sh`. Both profiles pin `BEAM_CHAIN` + `SQLITE_DB_PATH`
+  explicitly so a stale absolute path in the host `.env` cannot shadow
+  them. State is SQLite under `.data/multichain/`; the
   hosted control plane is disabled (`BEAM_CLOUD_ENABLED=false`).
   The Cloudflare Workers + Alchemy stack was retired with the move; the
   `cloudflare/` subproject no longer exists in this repo.
@@ -102,7 +107,7 @@ Runtime profiles (self-hosted pm2 — replaces the retired Cloudflare stack):
 
 ```bash
 pm2 start pm2.ecosystem.config.cjs
-pm2 list            # beam-base (paper), beam-base-live, beam-robinhood
+pm2 list            # beam-base (paper), beam-base-live — only these two
 ```
 
 Launch from a clean env: `pm2 delete --all; env -i PATH=$PATH HOME=$HOME pm2 start
