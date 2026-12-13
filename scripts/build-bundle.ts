@@ -62,7 +62,13 @@ if (fs.existsSync(stageDir)) {
 }
 fs.mkdirSync(stageDir, { recursive: true });
 
-fs.cpSync(path.join(repoRoot, "dist"), path.join(stageDir, "dist"), { recursive: true });
+// BR: exclude sourcemaps (and macOS AppleDouble junk) from the release
+// tarball — *.mjs.map was ~70% of the uncompressed bundle (~3.6MB of the
+// 5.5MB gz download) and prod stacks are already sanitized before reporting.
+fs.cpSync(path.join(repoRoot, "dist"), path.join(stageDir, "dist"), {
+  recursive: true,
+  filter: (src) => !src.endsWith(".map") && !path.basename(src).startsWith("._"),
+});
 
 const libDir = path.join(stageDir, "lib");
 fs.mkdirSync(libDir, { recursive: true });
