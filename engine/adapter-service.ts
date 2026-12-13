@@ -3337,6 +3337,67 @@ export const AdapterLive = Layer.effect(
       return v3BinArraysFromCore(poolAddresses, await v3PoolCoreStates(poolAddresses));
     }
 
+    // BR-3: TickLens populated-tick words change only on mint/burn, not on
+    // swaps, so a fetched word's raw result is reusable for a few minutes
+    // (bin-utilization reads ticks up to 5m stale; the synthetic-bin
+    // fallback already covers empty words). Keyed by (pool, word); a moved
+    // active tick shifts the window and naturally misses into fresh words.
+    const TICK_WORD_TTL_MS = 5 * 60_000;
+    const TICK_WORD_CACHE_MAX_ENTRIES = 1024;
+    const tickWordCache = new Map<string, { at: number; returnData: `0x${string}` }>();
+
+    async function fetchTickWordResults(
+      plans: ReadonlyArray<{ readonly pool: Address; readonly word: number }>,
+    ): Promise<Array<{ success: boolean; returnData: `0x${string}` }> | null> {
+      if (plans.length === 0) return null;
+      const now = Date.now();
+      const results: Array<{ success: boolean; returnData: `0x${string}` }> = plans.map(() => ({
+        success: false,
+        returnData: "0x",
+      }));
+      const missing: Array<{
+        index: number;
+        key: string;
+        plan: { readonly pool: Address; readonly word: number };
+      }> = [];
+      plans.forEach((plan, index) => {
+        const key = `${plan.pool.toLowerCase()}:${plan.word}`;
+        const hit = tickWordCache.get(key);
+        if (hit !== undefined && now - hit.at < TICK_WORD_TTL_MS) {
+          results[index] = { success: true, returnData: hit.returnData };
+        } else {
+          if (hit !== undefined) tickWordCache.delete(key);
+          missing.push({ index, key, plan });
+        }
+      });
+      if (missing.length === 0) return results;
+      const calls = missing.map(({ plan }) => plan);
+      const fetched = await aggregate3Read(
+        calls.map((plan) => ({
+          target: V3_TICK_LENS,
+          allowFailure: true,
+          callData: encodeFunctionData({
+            abi: tickLensAbi,
+            functionName: "getPopulatedTicksInWord",
+            args: [plan.pool, plan.word],
+          }),
+        })),
+      ).catch(() => null);
+      if (fetched === null) return results;
+      missing.forEach(({ index, key }, callIndex) => {
+        const result = fetched[callIndex];
+        if (result !== undefined && result.success) {
+          results[index] = { success: true, returnData: result.returnData };
+          if (tickWordCache.size >= TICK_WORD_CACHE_MAX_ENTRIES) {
+            const oldest = tickWordCache.keys().next().value;
+            if (oldest !== undefined) tickWordCache.delete(oldest);
+          }
+          tickWordCache.set(key, { at: Date.now(), returnData: result.returnData });
+        }
+      });
+      return results;
+    }
+
     async function v3BinArraysFromCore(
       poolAddresses: ReadonlyArray<Address>,
       coreStates: ReadonlyMap<string, V3PoolCoreState>,
@@ -3347,21 +3408,12 @@ export const AdapterLive = Layer.effect(
       // Per-pool word window around that pool's OWN active tick: [w-1, w, w+1]
       // where w = activeTick >> 8 (TickLens bitmap words hold 256 ticks).
       const WORDS_PER_POOL = 3;
-      const lensCalls = lensTargets.flatMap((poolAddress) => {
+      const lensPlans = lensTargets.flatMap((poolAddress) => {
         const core = coreStates.get(poolAddress.toLowerCase());
         const word = core === undefined ? 0 : Number(core.slot0[1]) >> 8;
-        return [word - 1, word, word + 1].map((w) => ({
-          target: V3_TICK_LENS,
-          allowFailure: true,
-          callData: encodeFunctionData({
-            abi: tickLensAbi,
-            functionName: "getPopulatedTicksInWord",
-            args: [poolAddress, w],
-          }),
-        }));
+        return [word - 1, word, word + 1].map((w) => ({ pool: poolAddress, word: w }));
       });
-      const lensResults =
-        lensCalls.length > 0 ? await aggregate3Read(lensCalls).catch(() => null) : null;
+      const lensResults = await fetchTickWordResults(lensPlans);
       const out = new Map<string, BinArray | null>();
       for (const poolAddress of poolAddresses) {
         const key = poolAddress.toLowerCase();
