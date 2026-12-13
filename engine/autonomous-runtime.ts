@@ -50,7 +50,8 @@ export type SafetyPauseReason =
   | "daily_drawdown"
   | "core_data_unavailable"
   | "execution_failures"
-  | "settlement_overdue";
+  | "settlement_overdue"
+  | "settlement_persistence_failed";
 
 /** Evaluates configured wallet safety thresholds in priority order. */
 export function shouldTriggerSafetyPause(
@@ -175,6 +176,32 @@ export function shouldAutoResolveDailyDrawdownPause(input: DailyDrawdownAutoReso
     default:
       throw new Error(`Unhandled autonomous token mode: ${String(input.mode)}`);
   }
+}
+
+/**
+ * Auto-resolution for a latched `settlement_persistence_failed` pause
+ * (issue #18). The raise condition — a failed DB write while recording an
+ * exit's settlement jobs — cannot be re-evaluated from stored state (the
+ * failed write left no row), and previously only `beam resume` could
+ * clear it. The resolution write itself is the probe: if persisting the
+ * resolved pause succeeds, storage is writable again and the transient
+ * failure that raised the pause is over; if it fails, the pause stays
+ * armed and the next cycle retries. Returns the resolved pause when
+ * persisted, otherwise null (no-op for other reasons / already resolved).
+ */
+export function resolvePersistenceFailedPause(input: {
+  readonly db: Pick<DbApi, "saveSafetyPause">;
+  readonly pause: SafetyPauseRecord;
+  readonly now: number;
+}): Effect.Effect<SafetyPauseRecord | null, never> {
+  if (
+    input.pause.resolvedAt !== null ||
+    input.pause.reason !== "settlement_persistence_failed"
+  ) {
+    return Effect.succeed(null);
+  }
+  const resolved: SafetyPauseRecord = { ...input.pause, resolvedAt: input.now };
+  return input.db.saveSafetyPause(resolved).pipe(Effect.as(resolved), Effect.orElseSucceed(() => null));
 }
 
 /** Computes the bounded retry timestamp for a settlement attempt. */
