@@ -154,6 +154,45 @@ describe("property: confidence gate", () => {
   });
 });
 
+// ─── Confidence domain ──────────────────────────────────────────────────────────
+
+describe("property: confidence above 1 is malformed for non-EXIT", () => {
+  it("rejects every non-EXIT action with confidence > 1; EXIT remains approved", () => {
+    const arb = fc.record({
+      action: fc.constantFrom<ActionType>("ENTER", "HOLD", "REBALANCE", "EXIT"),
+      confidence: fc.double({ min: 1.0001, max: 1e6, noNaN: true }),
+    });
+    fc.assert(
+      fc.property(arb, (v) => {
+        const decision: AgentDecision = {
+          action: v.action,
+          poolAddress: POOL,
+          confidence: v.confidence,
+          reasoning: "fuzz domain",
+          ...(v.action === "ENTER" && { positionSizeUsd: 100 }),
+          ...(v.action === "REBALANCE" && {
+            rebalanceParams: { newLowerBinId: 4990, newUpperBinId: 5010, slippageBps: 50 },
+          }),
+        };
+        const result = evaluateRisk(baseConfig, decision, {
+          openPositions: [],
+          portfolioValueUsd: 10_000,
+          recentPnlUsd: 0,
+          poolAddress: POOL,
+        });
+        if (v.action === "EXIT") {
+          // gateExit runs first: capital protection beats the domain gate.
+          expect(result.approved).toBe(true);
+        } else {
+          expect(result.approved).toBe(false);
+          expect(result.reason).toContain("exceeds maximum 1");
+        }
+      }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+});
+
 // ─── Monotonicity ───────────────────────────────────────────────────────────────
 
 describe("property: approval is monotonic in confidence", () => {

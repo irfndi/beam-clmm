@@ -78,6 +78,19 @@ describe("RiskEngine", () => {
       expect(result.approved).toBe(false);
       expect(result.reason).toContain("Confidence");
     });
+
+    it("rejects non-EXIT confidence above 1 (malformed, not extra-sure)", () => {
+      const decision = makeDecision({ action: "ENTER", confidence: 999, positionSizeUsd: 100 });
+      const result = evaluateRisk(riskConfig, decision, makeContext());
+      expect(result.approved).toBe(false);
+      expect(result.reason).toContain("exceeds maximum 1");
+    });
+
+    it("still approves EXIT with confidence above 1 (capital protection beats the domain gate)", () => {
+      const decision = makeDecision({ action: "EXIT", confidence: 999 });
+      const result = evaluateRisk(riskConfig, decision, makeContext());
+      expect(result.approved).toBe(true);
+    });
   });
 
   describe("drawdown gate", () => {
