@@ -9,6 +9,7 @@ import type { BeamStateSnapshot } from "./state-service.js";
 import type { AgentProposal } from "./types.js";
 import { parseHttpQueueProposal, ProposalParseError } from "./proposal-schema.js";
 import { getCurrentVersion } from "./version.js";
+import { stringifySafe } from "./bigint-json.js";
 import {
   buildOperatorStatus,
   positionStatusFromSnapshot,
@@ -17,9 +18,28 @@ import {
 
 const logger = createLogger("HttpStatusServer");
 
-/** Static, dependency-free dashboard. Read-only: it only GETs /status,
- *  /positions, /decisions and /config with a Bearer token the operator pastes
- *  in once. */
+/** BR-8: JSON response with gzip for larger bodies when the client accepts
+ *  it (dashboard polls every 10s; /status is the largest payload). Small
+ *  bodies stay identity. stringifySafe handles any bigint fields. */
+async function jsonResponse(request: Request, data: unknown): Promise<Response> {
+  const body = stringifySafe(data);
+  const acceptsGzip = request.headers.get("accept-encoding")?.includes("gzip") ?? false;
+  if (body.length > 1024 && acceptsGzip) {
+    const stream = new Blob([body]).stream().pipeThrough(new CompressionStream("gzip"));
+    return new Response(stream, {
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        vary: "Accept-Encoding",
+      },
+    });
+  }
+  return new Response(body, { headers: { "content-type": "application/json" } });
+}
+
+/** Static, dependency-free dashboard. Read-only: it only GETs /status
+ *  (which embeds positions/decisions/config) with a Bearer token the
+ *  operator pastes in once. */
 const DASHBOARD_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -78,9 +98,12 @@ function table(rows, cols) {
 }
 async function refresh() {
   try {
-    const [status, positions, decisions, config] = await Promise.all([
-      api("/status"), api("/positions"), api("/decisions?limit=25"), api("/config"),
-    ]);
+    // BR-8: /status already embeds positions/decisions/config — one request
+    // per poll instead of four.
+    const status = await api("/status");
+    const positions = status.positions || [];
+    const decisions = (status.decisions || []).slice(0, 25);
+    const config = status.config || {};
     $("gate").hidden = true; $("view").hidden = false; $("err").textContent = "";
     const p = status.portfolio || {};
     $("portfolio").innerHTML = [
@@ -88,12 +111,12 @@ async function refresh() {
       ["deposited", usd(p.totalDepositedUsd)],
       ["pnl", usd(p.unrealizedPnlUsd ?? p.totalPnlUsd)],
       ["cash", usd(p.availableUsd ?? p.cashUsd)],
-      ["positions", status.portfolio ? (positions.positions || []).length : "—"],
+      ["positions", status.portfolio ? positions.length : "—"],
       ["scans", status.scanCount],
       ["last cycle", ago(status.lastCycleAt)],
       ["uptime", status.uptimeMs ? Math.round(status.uptimeMs / 3600000) + "h" : "—"],
     ].map(([k, v]) => "<div class=card><div class=k>" + esc(k) + "</div><div class=v>" + esc(v) + "</div></div>").join("");
-    $("positions").innerHTML = table(positions.positions, [
+    $("positions").innerHTML = table(positions, [
       { label: "pool", render: (r) => esc(String(r.poolAddress).slice(0, 10) + "…" + String(r.poolAddress).slice(-4)) },
       { label: "value", render: (r) => esc(usd(r.currentValueUsd)) },
       { label: "deposited", render: (r) => esc(usd(r.depositedUsd)) },
@@ -101,7 +124,7 @@ async function refresh() {
       { label: "range", render: (r) => esc((r.lowerBinId ?? "?") + "…" + (r.upperBinId ?? "?")) },
       { label: "opened", render: (r) => esc(ago(r.openedAt ?? r.entryTimestamp)) },
     ]);
-    $("decisions").innerHTML = table(decisions.decisions, [
+    $("decisions").innerHTML = table(decisions, [
       { label: "when", render: (r) => esc(ago(r.timestamp)) },
       { label: "pool", render: (r) => esc(String(r.poolAddress || "").slice(0, 10)) },
       { label: "action", render: (r) => esc(r.action) },
@@ -497,12 +520,17 @@ export class HttpStatusServer {
           // write path, no external assets.
           if (url.pathname === "/") {
             return new Response(DASHBOARD_HTML, {
-              headers: { "content-type": "text/html; charset=utf-8" },
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                // Static shell (no state/credentials baked in): cacheable.
+                // 1h bounds how long a pre-upgrade shell can linger.
+                "cache-control": "public, max-age=3600",
+              },
             });
           }
 
           if (url.pathname === "/health") {
-            return Response.json({
+            return jsonResponse(request, {
               ok: true,
               uptimeMs: Date.now() - snapshot.programStartTime,
               version: getCurrentVersion(),
@@ -527,7 +555,7 @@ export class HttpStatusServer {
           const status = this.operatorStatus(snapshot);
 
           if (url.pathname === "/status") {
-            return Response.json(status);
+            return jsonResponse(request, status);
           }
 
           if (url.pathname === "/positions") {
@@ -535,7 +563,7 @@ export class HttpStatusServer {
             const positions = pool
               ? status.positions.filter((position) => position.poolAddress === pool)
               : status.positions;
-            return Response.json({ positions });
+            return jsonResponse(request, { positions });
           }
 
           if (url.pathname === "/decisions") {
@@ -549,15 +577,15 @@ export class HttpStatusServer {
             if (pool) {
               decisions = decisions.filter((decision) => decision.poolAddress === pool);
             }
-            return Response.json({ decisions: decisions.slice(0, limit) });
+            return jsonResponse(request, { decisions: decisions.slice(0, limit) });
           }
 
           if (url.pathname === "/config") {
-            return Response.json(status.config ?? {});
+            return jsonResponse(request, status.config ?? {});
           }
 
           if (url.pathname === "/agent-policy") {
-            return Response.json(status.agentPolicy);
+            return jsonResponse(request, status.agentPolicy);
           }
 
           if (url.pathname === "/propose") {
