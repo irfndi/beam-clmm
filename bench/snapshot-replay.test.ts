@@ -371,6 +371,23 @@ describe("snapshot statsSource trust model on replay", () => {
     );
   });
 
+  it("a defillama snapshot restores as 'defillama' (measured), not demoted to 'heuristic'", () => {
+    const layer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveSnapshot(makeSnapshot({ ...outlierFees, statsSource: "defillama" }));
+        const [restored] = yield* db.getSnapshots(
+          "Pool111111111111111111111111111111111111111",
+          1_700_000_000_000 - 1,
+          1_700_000_000_000 + 1,
+        );
+        expect(restored!.statsSource).toBe("defillama");
+      }),
+      layer,
+    );
+  });
+
   it("a source-less snapshot restores conservative 'heuristic': the gate stays DISABLED and the same pool passes", () => {
     const layer = DbLive(":memory:");
     run(

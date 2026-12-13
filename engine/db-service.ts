@@ -1772,10 +1772,13 @@ function rowToPositionEvent(row: SqlRawRow): PositionEventRecord {
 // known members (legacy NULL, an unexpected literal) is treated as the
 // conservative, fail-closed "heuristic" — never silently upgraded to "datapi",
 // so an unknown provenance keeps the measured-fee-rate gate disabled on replay.
-function parseStatsSource(value: SqlRawCell): "datapi" | "krystal" | "geckoterminal" | "heuristic" {
+function parseStatsSource(
+  value: SqlRawCell,
+): "datapi" | "krystal" | "defillama" | "geckoterminal" | "heuristic" {
   if (
     value === "datapi" ||
     value === "krystal" ||
+    value === "defillama" ||
     value === "geckoterminal" ||
     value === "heuristic"
   ) {

@@ -121,19 +121,16 @@ const ROBINHOOD: ChainDeployment = {
 const CHAIN_DEPLOYMENTS: ReadonlyArray<ChainDeployment> = [BASE, ROBINHOOD];
 
 /** The active chain, selected at process start by BEAM_CHAIN (default "base").
- *  Unknown/missing selects base. Add BEAM_CHAIN below to force a specific one. */
+ *  Missing selects base; an unknown value throws (fail fast) rather than
+ *  silently trading Base addresses with a Robinhood-funded key or vice versa. */
 export const ACTIVE_CHAIN_KEY = (process.env.BEAM_CHAIN ?? "base").toLowerCase();
 
 function requireChain(key: string): ChainDeployment {
   const found = CHAIN_DEPLOYMENTS.find((c) => c.key === key.toLowerCase());
   if (found) return found;
-  // Unknown BEAM_CHAIN falls back to Base and warns loudly rather than silently
-  // picking Robinhood (the previous hardcoded default).
-  if (key !== "base") {
-    // eslint-disable-next-line no-console
-    console.warn(`BEAM_CHAIN="${key}" unknown — falling back to "base"`);
-  }
-  return BASE;
+  throw new Error(
+    `unknown BEAM_CHAIN="${key}" (known: ${CHAIN_DEPLOYMENTS.map((c) => c.key).join(", ")})`,
+  );
 }
 
 const DEPLOYMENT: ChainDeployment = requireChain(ACTIVE_CHAIN_KEY);
