@@ -177,6 +177,20 @@ describe("getDefiLlamaPoolStats", () => {
     expect(stats).toBeNull();
   });
 
+  it("does not retry a failed universe fetch on the next pool (BR-1 backoff)", async () => {
+    let calls = 0;
+    const failing = {
+      fetchImpl: async () => {
+        calls++;
+        throw new Error("down");
+      },
+    };
+    const input = { poolAddress: V3_POOL, tokenX: WETH, tokenY: USDC, tickSpacing: 10 };
+    expect(await getDefiLlamaPoolStats(input, failing)).toBeNull();
+    expect(await getDefiLlamaPoolStats(input, failing)).toBeNull();
+    expect(calls).toBe(1);
+  });
+
   it("reuses one cached universe across calls", async () => {
     let calls = 0;
     const counting = async () => {
