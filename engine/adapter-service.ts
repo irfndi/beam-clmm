@@ -274,7 +274,6 @@ import {
   V4_STATE_VIEW,
   UNIVERSAL_ROUTER,
   V3_SWAP_ROUTER_02,
-  V3_SWAP_ROUTER_ENCODING,
   WETH9,
 } from "./chain-registry.js";
 export {
@@ -987,47 +986,6 @@ export function buildV3ExitCalldata(args: V3ExitCalldataArgs): CalldataResult {
   return { calldata: sdkHex(calldata), value: BigInt(value) };
 }
 
-export interface V3ExactInputSingleCalldataArgs {
-  readonly tokenIn: Address;
-  readonly tokenOut: Address;
-  readonly fee: number;
-  readonly recipient: Address;
-  readonly deadline: number;
-  readonly amountIn: bigint;
-  readonly amountOutMinimum: bigint;
-  readonly sqrtPriceLimitX96?: bigint;
-}
-
-/** SwapRouter02 exactInputSingle — v3 single-hop swaps. */
-export function buildV3ExactInputSingleCalldata(args: V3ExactInputSingleCalldataArgs): Hex {
-  const {
-    tokenIn,
-    tokenOut,
-    fee,
-    recipient,
-    deadline,
-    amountIn,
-    amountOutMinimum,
-    sqrtPriceLimitX96 = 0n,
-  } = args;
-  return encodeFunctionData({
-    abi: swapRouter02Abi,
-    functionName: "exactInputSingle",
-    args: [
-      [
-        getAddress(tokenIn),
-        getAddress(tokenOut),
-        fee,
-        getAddress(recipient),
-        BigInt(deadline),
-        amountIn,
-        amountOutMinimum,
-        sqrtPriceLimitX96,
-      ],
-    ],
-  });
-}
-
 /**
  * SwapRouter02 v2 exactInputSingle — the 7-field struct WITHOUT the deadline
  * param (deadline removed in @uniswap/swap-router-contracts 2.0). Probe
@@ -1079,11 +1037,12 @@ export function buildUnwrapWETH9Calldata(amountMinimum: bigint, recipient: Addre
   });
 }
 
-/** v3 SwapRouter02 exactInputSingle calldata for the ACTIVE chain. Canonical
- *  deployments (Base) use the 8-field struct WITH deadline (selector
- *  0x414bf389); Robinhood's fork uses the 7-field struct WITHOUT deadline
- *  (selector 0x04e45aaf). ALL v3 swap paths must route through this so the
- *  encoding matches the deployed router — a mismatch reverts every swap. */
+/** v3 SwapRouter02 exactInputSingle calldata. Both registered chains
+ *  (Base, Robinhood) deploy the 7-field fork encoding WITHOUT deadline
+ *  (selector 0x04e45aaf, live-verified on Base 2026-09-06 and Robinhood
+ *  2026-08-10; the 8-field canonical selector reverts on both). ALL v3
+ *  swap paths route through this so the encoding matches the deployed
+ *  router — a mismatch reverts every swap. */
 export function buildV3SwapCalldataForChain(args: {
   readonly tokenIn: Address;
   readonly tokenOut: Address;
@@ -1091,19 +1050,7 @@ export function buildV3SwapCalldataForChain(args: {
   readonly recipient: Address;
   readonly amountIn: bigint;
   readonly amountOutMinimum: bigint;
-  readonly deadline?: number;
 }): Hex {
-  if (V3_SWAP_ROUTER_ENCODING === "canonical-8f") {
-    return buildV3ExactInputSingleCalldata({
-      tokenIn: args.tokenIn,
-      tokenOut: args.tokenOut,
-      fee: args.fee,
-      recipient: args.recipient,
-      deadline: args.deadline ?? Math.floor(Date.now() / 1000) + 300,
-      amountIn: args.amountIn,
-      amountOutMinimum: args.amountOutMinimum,
-    });
-  }
   return buildV3ExactInputSingleCalldataV2({
     tokenIn: args.tokenIn,
     tokenOut: args.tokenOut,
@@ -2637,7 +2584,6 @@ export const AdapterLive = Layer.effect(
           recipient: requireWallet(),
           amountIn,
           amountOutMinimum,
-          deadline,
         });
       }
       return buildUniversalRouterV4SwapCalldata({

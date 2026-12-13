@@ -43,12 +43,6 @@ export interface ChainDeployment {
   /** Universal Router (swaps) + SwapRouter02 (v3 pure-swap encoding). */
   readonly universalRouter: Address;
   readonly v3SwapRouter02: Address;
-  /** SwapRouter02 exactInputSingle encoding. Canonical deployments (Base, all
-   *  official chains) use the 8-field struct WITH deadline (selector
-   *  0x414bf389). Robinhood's custom fork carries the 7-field struct WITHOUT
-   *  deadline (selector 0x04e45aaf, probe-verified 2026-08-10). The live swap
-   *  path must use the chain's encoding or every v3 swap reverts. */
-  readonly v3SwapRouterEncoding: "canonical-8f" | "fork-7f";
   /** Wrapped native gas token (WETH). Base: 0x4200…0006. */
   readonly weth9: Address;
   /** Canonical stablecoin mint (used as the STABLECOIN_MINTS default). */
@@ -78,7 +72,6 @@ const BASE: ChainDeployment = {
   v3SwapRouter02: getAddress("0x2626664c2603336E57B271c5C0b26F421741e481"),
   // Live-verified 2026-09-06: Base SwapRouter02 accepts 7-field exactInputSingle
   // (0x04e45aaf). The 8-field selector (0x414bf389) reverts for every fee tier.
-  v3SwapRouterEncoding: "fork-7f",
   // v4 (developers.uniswap.org/docs/protocols/v4/deployments — Base: 8453)
   v4PositionManager: getAddress("0x7c5f5a4bbd8fd63184577525326123b519429bdc"),
   v4StateView: getAddress("0xa3c0c9b65bad0b08107aa264b0f3db444b867a71"),
@@ -107,7 +100,6 @@ const ROBINHOOD: ChainDeployment = {
   v4StateView: getAddress("0xF3334192D15450CdD385c8B70e03f9A6bD9E673b"),
   universalRouter: getAddress("0x06AfBA43Fd06227fA663b0DAecF536f6EaA6bf99"),
   v3SwapRouter02: getAddress("0xCaf681a66D020601342297493863E78C959E5cb2"),
-  v3SwapRouterEncoding: "fork-7f",
   weth9: getAddress("0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73"),
   defaultStablecoinMint: getAddress("0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"),
   geckoNetworkSlug: "robinhood",
@@ -147,7 +139,6 @@ export const V4_POSITION_MANAGER = DEPLOYMENT.v4PositionManager;
 export const V4_STATE_VIEW = DEPLOYMENT.v4StateView;
 export const UNIVERSAL_ROUTER = DEPLOYMENT.universalRouter;
 export const V3_SWAP_ROUTER_02 = DEPLOYMENT.v3SwapRouter02;
-export const V3_SWAP_ROUTER_ENCODING = DEPLOYMENT.v3SwapRouterEncoding;
 export const WETH9 = DEPLOYMENT.weth9;
 export const DEFAULT_STABLECOIN_MINT = DEPLOYMENT.defaultStablecoinMint;
 /** GeckoTerminal network slug for the active chain (env-overridable at call sites). */
