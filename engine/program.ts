@@ -11343,6 +11343,11 @@ export const program = Effect.gen(function* () {
     Effect.runForkWith(shutdownContext)(
       Fiber.interrupt(schedulerFiber).pipe(
         Effect.andThen(agent.disconnect()),
+        // Stop the error-reporter's flush timer and drain pending reports
+        // (2s internal flush cap; outer timeout bounds shutdown regardless).
+        Effect.andThen(
+          errorReporter.disposeEffect().pipe(Effect.timeout("3 seconds"), Effect.ignore),
+        ),
         Effect.andThen(
           postEngineStatus(
             "stopped",
