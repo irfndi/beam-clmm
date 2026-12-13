@@ -204,6 +204,26 @@ export function resolvePersistenceFailedPause(input: {
   return input.db.saveSafetyPause(resolved).pipe(Effect.as(resolved), Effect.orElseSucceed(() => null));
 }
 
+/** Hard cap for scheduler failure backoff (30 minutes). */
+export const SCHEDULED_CYCLE_MAX_DELAY_MS = 1_800_000;
+
+/**
+ * Delay before the next scheduled scan cycle. Healthy cycles use the
+ * configured scan interval unchanged. After consecutive cycle failures
+ * (defects caught by the scheduler's catchCause — e.g. DB/RPC down), the
+ * delay backs off exponentially (interval × 2^failures) capped at
+ * SCHEDULED_CYCLE_MAX_DELAY_MS, so a persistent outage retries at a
+ * bounded rate instead of hammering every scan interval forever. A
+ * successful cycle resets the failure count (handled by the caller).
+ */
+export function scheduledCycleDelayMs(scanIntervalMs: number, consecutiveFailures: number): number {
+  const base = Math.max(1, Math.floor(scanIntervalMs));
+  if (consecutiveFailures <= 0) return base;
+  const cap = Math.max(base, SCHEDULED_CYCLE_MAX_DELAY_MS);
+  const exponent = Math.min(Math.floor(consecutiveFailures), 20);
+  return Math.min(base * 2 ** exponent, cap);
+}
+
 /** Computes the bounded retry timestamp for a settlement attempt. */
 export function nextSettlementRetryAt(now: number, attempts: number): number {
   const exponent = Math.max(0, Math.min(attempts - 1, 30));
