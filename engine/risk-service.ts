@@ -35,6 +35,16 @@ function gateConfidence(decision: AgentDecision, riskConfig: RiskConfig): RiskRe
   if (!Number.isFinite(decision.confidence)) {
     return { approved: false, reason: "Decision confidence is not finite — rejecting" };
   }
+  // Confidence is a 0..1 probability-like score everywhere else (proposal
+  // schema bounds it); a value >1 is malformed input, not "extra sure".
+  // EXIT never reaches this gate (gateExit approves first), so capital
+  // protection is unaffected.
+  if (decision.confidence > 1) {
+    return {
+      approved: false,
+      reason: `Confidence ${decision.confidence} exceeds maximum 1 — rejecting`,
+    };
+  }
   if (decision.confidence < riskConfig.confidenceThreshold) {
     return {
       approved: false,
