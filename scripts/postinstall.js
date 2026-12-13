@@ -32,9 +32,6 @@ TRAILING_STOP_PCT=0.10
 # Database (relative to repo root by default)
 SQLITE_DB_PATH=./beam.db
 
-# Embedding backend: "fallback" (pure-JS, no ONNX download) or "onnx"
-EMBEDDINGS_BACKEND=fallback
-
 # Pool discovery: when WATCHLIST_POOLS is empty, this enables the
 # screener-service to find pools automatically. Keep this off until an
 # operator explicitly approves discovery for the installation.

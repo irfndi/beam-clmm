@@ -64,14 +64,4 @@ describe("tsdown release-bundle config", () => {
     }
   });
 
-  it("keeps @xenova/transformers external (optional ONNX backend, #179 exception)", () => {
-    // The v0.1.9 fix (#179) bundles every runtime dep EXCEPT the optional
-    // ONNX backend; adding it back to alwaysBundle silently reverts that
-    // decision (its import failure is the fallback path to hash vectors).
-    for (const { src } of configs) {
-      const alwaysBundle = src.slice(src.indexOf("alwaysBundle:"));
-      expect(alwaysBundle).not.toContain('"@xenova/transformers"');
-      expect(src).toContain("@xenova/transformers"); // documented as external
-    }
-  });
 });
