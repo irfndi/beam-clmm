@@ -10,8 +10,7 @@ import { createLogger } from "./logger.js";
  * on-chain contract facts (authorities, LP locks, holder concentration, known
  * risk patterns).
  *
- * Module-function design (clone of `gecko-terminal-service.ts` /
- * `token-risk-service.ts`): plain exported functions with an injectable
+ * Module-function design (clone of `gecko-terminal-service.ts``gecko-terminal-service.ts`): plain exported functions with an injectable
  * `fetchImpl`, NOT an Effect Context.Tag, so adding it does not ripple through
  * the test layers. All network failure paths return null (fail-open) — a
  * missing report means "security unknown", which the caller treats as "not a

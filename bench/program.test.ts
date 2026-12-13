@@ -257,7 +257,6 @@ describe("executeLive", () => {
       getTokenBalance: () => Effect.succeed(0n),
       getTokenPrices: () => Effect.succeed({}),
       getTokenDecimals: () => Effect.succeed(9),
-      getMintAuthorities: () => Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
     };
   }
 

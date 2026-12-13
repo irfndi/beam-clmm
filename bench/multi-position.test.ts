@@ -1009,7 +1009,6 @@ function makeReconcileAdapter(overrides: Partial<AdapterApi>): AdapterApi {
     getTokenBalance: () => Effect.succeed(0n),
     getTokenPrices: () => Effect.succeed({}),
     getTokenDecimals: () => Effect.succeed(6),
-    getMintAuthorities: () => Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
     getPoolState: () => Effect.fail("not implemented"),
     getBinArray: () => Effect.fail("not implemented"),
     getPositions: () => Effect.succeed([]),
@@ -1323,8 +1322,6 @@ describe("CLI portfolio — multiple positions per pool", () => {
 
 // ─── Full program: two-position lifecycle on one pool ────────────────────────
 
-type MintAuthorities = { mintAuthority: string | null; freezeAuthority: string | null };
-const NO_AUTHORITIES: MintAuthorities = { mintAuthority: null, freezeAuthority: null };
 
 /** GeckoTerminal overlay fixture (the EVM stats source) — mirrors the strong
  *  datapi fixture below so the measured-stats gates fire identically.
@@ -1394,7 +1391,6 @@ function makeProgramAdapter(
     getTokenBalance: () => Effect.succeed(0n),
     getTokenPrices: () => Effect.succeed({}),
     getTokenDecimals: () => Effect.succeed(9),
-    getMintAuthorities: () => Effect.succeed(NO_AUTHORITIES),
     ...overrides,
     // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
   } as AdapterApi;

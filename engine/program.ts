@@ -141,7 +141,6 @@ import {
   detectDepegAndLiquidityDrain,
   type DepegLiquiditySignals,
 } from "./depeg-liquidity-detector.js";
-import { consultTokenRisks, type TokenRiskSignal } from "./token-risk-service.js";
 import { CopySignalLive, applyCopySignalBoost } from "./copy-trading-signals.js";
 import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
@@ -3846,10 +3845,6 @@ function isTrustedMint(mint: string, stablecoinMints: ReadonlySet<string> | unde
   return stablecoinMints?.has(mint) === true;
 }
 
-function isFreezeEnabled(auth: { readonly freezeAuthority: string | null } | null): boolean {
-  return auth?.freezeAuthority != null;
-}
-
 function shouldAccruePaperFees(
   paperTrading: boolean | undefined,
   positionPubKey: string | null | undefined,
@@ -7428,28 +7423,11 @@ export const program = Effect.gen(function* () {
           return [];
         });
 
-      const fetchAuthorities = (mint: string) =>
-        adapter.getMintAuthorities(mint).pipe(
-          Effect.catch((err) => {
-            logger.warn(
-              "Mint authority fetch failed — skipping on-chain authority screening (fail-open)",
-              { pool: poolAddress, mint, err: String(err) },
-            );
-            return Effect.succeed(null);
-          }),
-        );
-      const [authX, authY] = yield* Effect.all([
-        fetchAuthorities(pool.tokenX),
-        fetchAuthorities(pool.tokenY),
-      ]);
-
       // Deterministic local rejection precedes any network lookup: a pool
       // whose token or deployer is already in the loaded blacklist rejects
       // here, without consuming the token-risk overlay's fetch budget/timeout.
       const checkBlacklistStage = (
         pool: PoolState,
-        authX: { mintAuthority: string | null; freezeAuthority: string | null } | null,
-        authY: { mintAuthority: string | null; freezeAuthority: string | null } | null,
       ): Effect.Effect<ReadonlyArray<AgentDecision> | null, Error> =>
         Effect.gen(function* () {
           const blacklistRejection = yield* blacklist
@@ -7457,8 +7435,6 @@ export const program = Effect.gen(function* () {
               poolAddress,
               pool.tokenX,
               pool.tokenY,
-              authX?.mintAuthority ?? undefined,
-              authY?.mintAuthority ?? undefined,
             )
             .pipe(
               // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
@@ -7480,7 +7456,7 @@ export const program = Effect.gen(function* () {
           }
           return null;
         });
-      const blacklistHalt = yield* checkBlacklistStage(pool, authX, authY);
+      const blacklistHalt = yield* checkBlacklistStage(pool);
       if (blacklistHalt !== null) return blacklistHalt;
 
       // EVM token-risk (rule 4): honeypot / transfer-tax / owner-control /
@@ -7537,145 +7513,6 @@ export const program = Effect.gen(function* () {
         });
       const tokenRiskHalt = yield* checkTokenRiskStage(pool);
       if (tokenRiskHalt !== null) return tokenRiskHalt;
-
-      // Per-leg trust exemption: a freeze-enabled leg is exempt when its mint is
-      // on the trusted stablecoin allowlist (STABLECOIN_MINTS). The pool is
-      // rejected only when a NON-trusted leg has freeze authority enabled. Data
-      // API blacklisting above stays fail-closed — the allowlist never exempts it.
-      const adjudicateFreezeLegs = (
-        pool: PoolState,
-        untrustedFreezeX: boolean,
-        untrustedFreezeY: boolean,
-      ): Effect.Effect<ReadonlyArray<AgentDecision> | null, Error> =>
-        Effect.gen(function* () {
-          // Token-risk overlay (Wave 18): smart detection for UNTRUSTED
-          // freeze-enabled legs. LAZY — Jupiter is consulted only when the
-          // overlay is enabled (jupiterTokenRiskEnabled !== false) AND an
-          // untrusted leg is freeze-enabled. Each flagged leg is adjudicated
-          // (isSus is checked BEFORE any exemption — a Jupiter-flagged token is
-          // rejected even if the Data API or Jupiter marks it verified, so one
-          // spoofed positive cannot cancel the only hard reject):
-          //   (a) Jupiter isSus → hard reject (aggregated RugCheck+Blockaid),
-          //   (b) Data API is_verified → exempt,
-          //   (c) Jupiter isVerified → pass via the overlay,
-          //   (d) otherwise the leg is unknown → smart-screening or strict reject.
-          // Trusted mints were already exempted above, so this only sees untrusted
-          // legs. Every branch logs its provenance; signals are never fabricated.
-          type LegStatus = "datapiVerified" | "sus" | "jupiterVerified" | "unknown";
-          const riskByMint: ReadonlyMap<string, TokenRiskSignal> =
-            config.jupiterTokenRiskEnabled !== false
-              ? yield* Effect.promise(() => consultTokenRisks([pool.tokenX, pool.tokenY], config))
-              : new Map<string, TokenRiskSignal>();
-
-          const classifyLeg = (
-            flagged: boolean,
-            datapiVerified: boolean,
-            mint: string,
-          ): LegStatus | null => {
-            if (!flagged) return null;
-            // isSus is checked BEFORE any exemption: a Jupiter-flagged token is
-            // rejected even if the Data API marks it verified — one spoofed
-            // positive must not cancel the only hard reject.
-            const signal = riskByMint.get(mint);
-            if (signal?.isSus === true) return "sus";
-            if (datapiVerified) return "datapiVerified";
-            if (signal?.isVerified === true) return "jupiterVerified";
-            return "unknown";
-          };
-
-          const flaggedLegs: Array<{ symbol: string; mint: string; status: LegStatus }> = [];
-          const legXStatus = classifyLeg(untrustedFreezeX, false, pool.tokenX);
-          if (legXStatus !== null) {
-            flaggedLegs.push({ symbol: pool.tokenXSymbol, mint: pool.tokenX, status: legXStatus });
-          }
-          const legYStatus = classifyLeg(untrustedFreezeY, false, pool.tokenY);
-          if (legYStatus !== null) {
-            flaggedLegs.push({ symbol: pool.tokenYSymbol, mint: pool.tokenY, status: legYStatus });
-          }
-          const describe = (legs: ReadonlyArray<{ symbol: string; mint: string }>): string =>
-            legs.map((leg) => `${leg.symbol} (${leg.mint})`).join(" and ");
-
-          const susLegs = flaggedLegs.filter((leg) => leg.status === "sus");
-          if (susLegs.length > 0) {
-            return yield* rejectForSafety(
-              // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-              `Jupiter token audit flags ${describe(susLegs)} as suspicious (isSus) with freeze authority enabled`,
-            );
-          }
-
-          for (const leg of flaggedLegs) {
-            if (leg.status === "datapiVerified") {
-              logger.warn("Freeze authority exempted via Data API verification", {
-                pool: poolAddress,
-                token: `${leg.symbol} (${leg.mint})`,
-              });
-              yield* recordSafetyWarning(
-                `${leg.symbol} (${leg.mint}) is a verified token (Meteora Data API) with freeze authority — exempted`,
-              );
-            } else if (leg.status === "jupiterVerified") {
-              logger.warn("Freeze authority passed via Jupiter verification", {
-                pool: poolAddress,
-                token: `${leg.symbol} (${leg.mint})`,
-              });
-              yield* recordSafetyWarning(
-                `${leg.symbol} (${leg.mint}) is a Jupiter Verified token with freeze authority — passed by risk overlay`,
-              );
-            }
-          }
-
-          const unknownLegs = flaggedLegs.filter((leg) => leg.status === "unknown");
-          if (unknownLegs.length > 0) {
-            if (config.freezeSmartScreening === true) {
-              // Smart screening: pass the untrusted freeze-enabled pool through to
-              // the quality pipeline (pre-filters / confidence / risk gates remain
-              // the backstop). No rejected [safety] HOLD audit — the pool genuinely
-              // continues processing.
-              logger.warn("Freeze authority passed to quality pipeline (smart screening)", {
-                pool: poolAddress,
-                freezeEnabled: describe(unknownLegs),
-              });
-              yield* recordSafetyWarning(
-                `Freeze authority enabled on ${describe(unknownLegs)} for ${poolAddress}; FREEZE_SMART_SCREENING active — quality pipeline decides`,
-              );
-            } else {
-              return yield* rejectForSafety(
-                `Freeze authority enabled on ${describe(unknownLegs)}; add trusted stablecoin mints to STABLECOIN_MINTS to exempt, or set FREEZE_SMART_SCREENING=true`,
-              );
-            }
-          }
-          return null;
-        });
-      const checkFreezeStage = (
-        pool: PoolState,
-        authX: { mintAuthority: string | null; freezeAuthority: string | null } | null,
-        authY: { mintAuthority: string | null; freezeAuthority: string | null } | null,
-      ): Effect.Effect<ReadonlyArray<AgentDecision> | null, Error> =>
-        Effect.gen(function* () {
-          const freezeEnabledX = isFreezeEnabled(authX);
-          const freezeEnabledY = isFreezeEnabled(authY);
-          const trustedX = isTrustedMint(pool.tokenX, config.stablecoinMints);
-          const trustedY = isTrustedMint(pool.tokenY, config.stablecoinMints);
-          const untrustedFreezeX = freezeEnabledX && !trustedX;
-          const untrustedFreezeY = freezeEnabledY && !trustedY;
-          if (!freezeEnabledX && !freezeEnabledY) return null;
-          if (!untrustedFreezeX && !untrustedFreezeY) {
-            // Every freeze-enabled leg is a trusted stablecoin — exempt.
-            const exempted = [
-              freezeEnabledX && trustedX ? `${pool.tokenXSymbol} (${pool.tokenX})` : null,
-              freezeEnabledY && trustedY ? `${pool.tokenYSymbol} (${pool.tokenY})` : null,
-            ]
-              .filter((s) => s !== null)
-              .join(" and ");
-            logger.info("Freeze authority exempted via trusted stablecoin allowlist", {
-              pool: poolAddress,
-              exempted,
-            });
-            return null;
-          }
-          return yield* adjudicateFreezeLegs(pool, untrustedFreezeX, untrustedFreezeY);
-        });
-      const freezeHalt = yield* checkFreezeStage(pool, authX, authY);
-      if (freezeHalt !== null) return freezeHalt;
 
       const metricsStage = (
         pool: PoolState,
@@ -9761,30 +9598,7 @@ export const program = Effect.gen(function* () {
                                 // Idle-redeploy capture: candidate conditions + score passed
                                 // but allocation has no headroom (typically MAX_OPEN_POSITIONS
                                 // reached — a slot can free mid-cycle when a LATER pool exits).
-                                // The pass could dispatch this pool, so consult token-risk
-                                // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-                                // first EXACTLY as the in-slot gate does: a hard-risk signal
-                                // disqualifies the candidate. Reuses the per-cycle token-risk
-                                // cache, so this costs no round-trip when the screening seam
-                                // already fetched these mints.
                                 if (config.idleRedeployEnabled) {
-                                  let redeployTokenRiskClean = true;
-                                  if (config.jupiterTokenRiskEnabled !== false) {
-                                    const redeployLegRisks = yield* Effect.promise(() =>
-                                      consultTokenRisks([pool.tokenX, pool.tokenY], config),
-                                    );
-                                    for (const legMint of [pool.tokenX, pool.tokenY]) {
-                                      const legSignal = redeployLegRisks.get(legMint);
-                                      if (
-                                        legSignal !== undefined &&
-                                        (legSignal.isSus || legSignal.organicScoreLabel === "low")
-                                      ) {
-                                        redeployTokenRiskClean = false;
-                                        break;
-                                      }
-                                    }
-                                  }
-                                  if (redeployTokenRiskClean) {
                                     idleRedeployCandidates.push({
                                       poolAddress,
                                       pool,
@@ -9795,7 +9609,6 @@ export const program = Effect.gen(function* () {
                                       volatilityStddev,
                                       netDriftBins,
                                     });
-                                  }
                                 }
                               });
                             yield* captureAllocBlockedCandidate();
@@ -9803,69 +9616,6 @@ export const program = Effect.gen(function* () {
                           });
                         yield* rejectAllocBlockedEnter();
                       } else {
-                        const runEnterTokenRiskGate = (): Effect.Effect<void, Error> =>
-                          Effect.gen(function* () {
-                            // [token-risk] ENTER gate (Wave 18): Jupiter advisory overlay —
-                            // the FINAL ENTER gate. Runs only AFTER every local predicate and
-                            // the allocation cap have passed, so an allocation-dead pool (no
-                            // headroom, or MAX_OPEN_POSITIONS reached) never pays the Jupiter
-                            // round-trip — when Jupiter is down that was up to a 10s serial
-                            // timeout per allocation-dead pool per cycle. Blocks entry when
-                            // either leg carries a hard-risk signal — Jupiter isSus
-                            // (aggregated RugCheck+Blockaid) or a "low" organic score.
-                            // Advisory and fail-open: unknown, disabled or failed signals
-                            // never block entry. Audit-reason precedence: allocation
-                            // rejections log alloc-gate and consult nothing; token-risk
-                            // rejections only fire for candidates that survived every local
-                            // gate. Reuses the per-cycle token-risk cache, so a second
-                            // consult costs no network call when the screening seam already
-                            // fetched these mints.
-                            if (config.jupiterTokenRiskEnabled !== false) {
-                              const enterRisk = yield* Effect.promise(() =>
-                                consultTokenRisks([pool.tokenX, pool.tokenY], config),
-                              );
-                              const legRiskReason = (
-                                mint: string,
-                                symbol: string,
-                              ): string | null => {
-                                const signal = enterRisk.get(mint);
-                                if (signal === undefined) return null;
-                                if (signal.isSus) {
-                                  return `${symbol} (${mint}): Jupiter audit flags suspicious (isSus)`;
-                                }
-                                if (signal.organicScoreLabel === "low") {
-                                  return `${symbol} (${mint}): Jupiter organic score is low`;
-                                }
-                                return null;
-                              };
-                              const riskReasons = [
-                                legRiskReason(pool.tokenX, pool.tokenXSymbol),
-                                legRiskReason(pool.tokenY, pool.tokenYSymbol),
-                              ].filter((reason): reason is string => reason !== null);
-                              if (riskReasons.length > 0) {
-                                yield* audit
-                                  .recordDecision({
-                                    timestamp: Date.now(),
-                                    cycleId,
-                                    poolAddress,
-                                    action: "ENTER",
-                                    confidence: 0,
-                                    reasoning: `[token-risk] ${riskReasons.join("; ")} — ENTER blocked`,
-                                    metrics,
-                                    riskResult: {
-                                      approved: false,
-                                      reason: `[token-risk] ${riskReasons.join("; ")}`,
-                                    },
-                                    executed: false,
-                                    paperTrading: config.paperTrading,
-                                  })
-                                  .pipe(Effect.ignore);
-                                enterGateRejected = true;
-                              }
-                            }
-                          });
-                        yield* runEnterTokenRiskGate();
-
                         const pushEnterDecision = (): Effect.Effect<void, Error> =>
                           Effect.gen(function* () {
                             if (!enterGateRejected) {
@@ -10770,20 +10520,6 @@ export const program = Effect.gen(function* () {
                 const gates = evaluateEntryGates(entryGateInput());
                 if (!gates.approved) return refuse(gates.reason);
 
-                if (config.jupiterTokenRiskEnabled !== false) {
-                  const risks = yield* Effect.promise(() =>
-                    consultTokenRisks([pool.tokenX, pool.tokenY], config),
-                  );
-                  for (const mint of [pool.tokenX, pool.tokenY]) {
-                    const signal = risks.get(mint);
-                    if (
-                      signal !== undefined &&
-                      (signal.isSus || signal.organicScoreLabel === "low")
-                    ) {
-                      return refuse(`token risk on ${mint}`);
-                    }
-                  }
-                }
                 return { positionSizeUsd: gates.positionSizeUsd };
               });
 

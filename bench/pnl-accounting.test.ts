@@ -720,7 +720,6 @@ function makeLiveAdapter(overrides: Partial<AdapterApi> = {}): AdapterApi {
     getTokenBalance: () => Effect.succeed(0n),
     getTokenPrices: () => Effect.succeed({}),
     getTokenDecimals: () => Effect.succeed(9),
-    getMintAuthorities: () => Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
     ...overrides,
     // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
   } as AdapterApi;

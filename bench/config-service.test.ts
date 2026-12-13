@@ -146,17 +146,6 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     vi.unstubAllEnvs();
   });
 
-  it("defaults FREEZE_SMART_SCREENING to false", async () => {
-    const cfg = await loadConfig();
-    expect(cfg.freezeSmartScreening).toBe(false);
-  });
-
-  it("honours FREEZE_SMART_SCREENING=true", async () => {
-    vi.stubEnv("FREEZE_SMART_SCREENING", "true");
-    const cfg = await loadConfig();
-    expect(cfg.freezeSmartScreening).toBe(true);
-  });
-
   it("defaults IL_PROTECTION_ENABLED to true", async () => {
     const cfg = await loadConfig();
     expect(cfg.ilProtectionEnabled).toBe(true);

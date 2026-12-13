@@ -5319,10 +5319,6 @@ export const AdapterLive = Layer.effect(
           try: () => getDecimals(mint),
           catch: (e) => new Error(`getTokenDecimals: ${underlyingErrorMessage(e)}`),
         }),
-      // EVM ERC-20 has no on-chain mint/freeze authority registry; nulls are
-      // the fail-open contract (callers treat absent authorities as unknown).
-      getMintAuthorities: (_mintAddress) =>
-        Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
       swapToken: (inputMint, outputMint, amountAtomic, _quoteData) =>
         Effect.tryPromise({
           try: async () => {

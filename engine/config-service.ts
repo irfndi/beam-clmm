@@ -298,13 +298,9 @@ export interface AppConfig {
   readonly liquidityDrainPct?: number;
   readonly liquidityDrainLookbackSnapshots?: number;
 
-  // ─── Freeze screening / IL protection (Wave 17) ───────────────────────────
+  // ─── IL protection (Wave 17) ────────────────────────────────────────────────
   // Optional (not required) so the many standalone test fixtures that omit new
-  // fields keep compiling; loadConfig always sets all four. Absent = safe off.
-  /** Smart freeze screening: pass UNTRUSTED freeze-enabled pools to the
-   *  pipeline (audit reason + warning memory) instead of hard-rejecting.
-   *  Default false (strict reject = today's fail-closed behavior). */
-  readonly freezeSmartScreening?: boolean;
+  // fields keep compiling; loadConfig always sets all three. Absent = safe off.
   /** Master switch for IL-protection gates (ENTER fee/IL floor +
    *  IL-dominance fast EXIT). Default true. */
   readonly ilProtectionEnabled?: boolean;
@@ -318,16 +314,6 @@ export interface AppConfig {
    *  risk budget but can never pay its way. Default 5; 0 disables the rule. */
   readonly dustExitUsd?: number;
 
-  // ─── Token-risk overlay (Wave 18) ───────────────────────────────────────────
-  // Optional so standalone test fixtures that omit new fields keep compiling;
-  // loadConfig always sets both. Guard contract: `jupiterTokenRiskEnabled !==
-  // false` (production default true; the test fixture pins false to isolate the
-  // existing ~80 test files). Absent = overlay active.
-  /** Master switch for the Jupiter/Data-API token-risk overlay used by the
-   *  freeze-screening seam and ENTER gating. Default true. */
-  readonly jupiterTokenRiskEnabled?: boolean;
-  /** Minutes a Jupiter token-risk signal is cached before refresh. Default 30. */
-  readonly jupiterTokenRiskCacheTtlMin?: number;
   /** Live (canary/live) ENTERs only on pools with a native-ETH/WETH leg.
    *  The adapter funds entries from native ETH: native-leg pools via an
    *  ETH→leg swap, WETH-paired v3 pools via wrap. Non-native pools (e.g.
@@ -347,7 +333,7 @@ export interface AppConfig {
 
   /** Master switch for the GeckoTerminal secondary pool-stats source (tried when
    *  the Meteora Data API is down). Default true; absent = gecko active. The
-   *  test fixture pins false (like jupiterTokenRiskEnabled) so the existing
+   *  test fixture pins false so the existing
    *  program tests never touch the network and stay byte-identical. */
   readonly geckoTerminalEnabled?: boolean;
   /** Krystal LP explorer as the primary measured-fee stats source. */
@@ -1097,9 +1083,6 @@ const loadConfig = Effect.gen(function* () {
     12,
   );
 
-  const freezeSmartScreening = yield* Config.Boolean("FREEZE_SMART_SCREENING").pipe(
-    Effect.orElseSucceed(() => false),
-  );
   const ilProtectionEnabled = yield* Config.Boolean("IL_PROTECTION_ENABLED").pipe(
     Effect.orElseSucceed(() => true),
   );
@@ -1107,9 +1090,6 @@ const loadConfig = Effect.gen(function* () {
   const ilDominanceMinUsd = yield* validatedNumber("IL_DOMINANCE_MIN_USD", 0, 5);
   const dustExitUsd = yield* validatedNumber("DUST_EXIT_USD", 0, 5);
 
-  const jupiterTokenRiskEnabled = yield* Config.Boolean("JUPITER_TOKEN_RISK_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
   const entryV4Enabled = yield* Config.Boolean("LIVE_ENTRY_V4_ENABLED").pipe(
     // Default = the ACTIVE chain's support for live v4 ENTERs (from
     // chain-registry): Base's official v4 PM is proven (true), Robinhood's
@@ -1119,12 +1099,6 @@ const loadConfig = Effect.gen(function* () {
   const liveEntryNativeLegOnly = yield* Config.Boolean("LIVE_ENTRY_NATIVE_LEG_ONLY").pipe(
     Effect.orElseSucceed(() => false),
   );
-  const jupiterTokenRiskCacheTtlMin = yield* validatedNumber(
-    "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
-    1,
-    30,
-  );
-
   const geckoTerminalEnabled = yield* Config.Boolean("GECKO_TERMINAL_ENABLED").pipe(
     Effect.orElseSucceed(() => true),
   );
@@ -1972,13 +1946,10 @@ const loadConfig = Effect.gen(function* () {
     depegRelativePct,
     liquidityDrainPct,
     liquidityDrainLookbackSnapshots,
-    freezeSmartScreening,
     ilProtectionEnabled,
     ilDominanceExitFactor,
     ilDominanceMinUsd,
     dustExitUsd,
-    jupiterTokenRiskEnabled,
-    jupiterTokenRiskCacheTtlMin,
     liveEntryNativeLegOnly,
     entryV4Enabled,
     geckoTerminalEnabled,
