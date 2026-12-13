@@ -22,7 +22,6 @@ import {
   decisionStatusFromRecord,
   portfolioStatusFromSummary,
   positionStatusesFromRecords,
-  type OperatorStatus,
 } from "../engine/operator-status.js";
 import { getCurrentVersion } from "../engine/version.js";
 import { createLogger } from "../engine/logger.js";
@@ -103,8 +102,6 @@ export function classifyStrandedSettlement(input: {
   const valueUsd = (amountNum / 10 ** input.decimals) * input.priceUsd;
   return valueUsd >= input.dustUsd ? { kind: "stranded", valueUsd } : { kind: "dust", valueUsd };
 }
-
-export type StatusJsonOutput = OperatorStatus;
 
 function buildProgram(): Layer.Layer<
   DbService | AuditService | ConfigService | AdapterService,

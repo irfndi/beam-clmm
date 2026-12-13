@@ -224,7 +224,3 @@ export function estimateRebalanceCostUsd(
   return estimateOperationCostUsd("rebalance", sizeUsd, model, 1);
 }
 
-/** Cost of collecting fees (no swap). */
-export function estimateClaimCostUsd(model: CostModelConfig = DEFAULT_COST_MODEL): OperationCost {
-  return estimateOperationCostUsd("claim", 0, model, 0);
-}

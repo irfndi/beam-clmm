@@ -16,16 +16,6 @@
  * before any gate promotion. It gates nothing today.
  */
 
-export interface LvrAssessment {
-  readonly poolAddress: string;
-  /** Annualized hourly-log-return variance (decimal, e.g. 0.85 = 85%/yr). */
-  readonly annualizedVariance: number;
-  /** Trailing 24h fees / TVL, annualized ×365 (decimal). */
-  readonly annualizedFeeYield: number;
-  /** feeYield − σ²/8 (annualized decimal). Negative = LP-losing regime. */
-  readonly edge: number;
-}
-
 /** Minimum aligned hourly samples to trust the variance estimate. */
 interface AnnualizedVarianceResult {
   readonly variance: number | null;

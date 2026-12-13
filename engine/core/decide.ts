@@ -10,11 +10,7 @@
 import type { ActionType } from "../types.js";
 import type { CostModelConfig } from "../cost-model.js";
 import { estimateRebalanceCostUsd, estimateRoundTripCostUsd } from "../cost-model.js";
-import {
-  DEFAULT_MIN_EV_USD,
-  evaluateEntryEconomics,
-  type EntryEconomics,
-} from "../unit-economics.js";
+import { evaluateEntryEconomics, type EntryEconomics } from "../unit-economics.js";
 import { classifyRegime, describeRegime } from "./regime.js";
 import { resolveEffectivePolicy, type DecisionPolicy, type Regime } from "./policy.js";
 import type { PoolFacts, PortfolioFacts, PositionFacts, RuleSignal, RuleTrace } from "./rule.js";
@@ -126,5 +122,3 @@ export function decide(input: DecideInput): EngineDecision {
   };
 }
 
-/** Minimum EV used when a policy omits it (kept explicit for replay). */
-export const FALLBACK_MIN_EV_USD = DEFAULT_MIN_EV_USD;

@@ -13,13 +13,6 @@
  * percentages are percentage points (5 = 5%), all fractions are 0..1.
  */
 
-import type { CostModelConfig } from "./cost-model.js";
-import {
-  estimateEnterCostUsd,
-  estimateExitCostUsd,
-  estimateRoundTripCostUsd,
-} from "./cost-model.js";
-
 /** Default holding horizon for an entry decision, in days. */
 export const DEFAULT_ENTRY_HORIZON_DAYS = 7;
 /** Default expected daily |price move| when no volatility read exists, in percent. */
@@ -289,35 +282,6 @@ export function evaluateRebalanceEconomics(input: RebalanceEconomicsInput): Reba
       ? `Rebalance EV $${evUsd.toFixed(4)} (recovered yield $${expectedBenefitUsd.toFixed(4)} − cost $${costUsd.toFixed(4)})`
       : `Rebalance EV $${evUsd.toFixed(4)} does not clear $${minEvUsd.toFixed(2)} ` +
         `(recovered yield $${expectedBenefitUsd.toFixed(4)} − cost $${costUsd.toFixed(4)})`,
-  };
-}
-
-/**
- * Convenience wrapper for an entry whose cost comes from the cost model, so a
- * caller cannot accidentally pass a stale gas constant. `swaps` defaults to one
- * leg on entry and one on exit.
- */
-export function evaluateEntryWithCostModel(
-  input: Omit<EntryEconomicsInput, "roundTripCostUsd">,
-  model: CostModelConfig,
-): EntryEconomics {
-  const cost = estimateRoundTripCostUsd(input.positionSizeUsd, model);
-  return evaluateEntryEconomics({
-    ...input,
-    roundTripCostUsd: cost.totalUsd,
-  });
-}
-
-export interface SplitRoundTripCost {
-  readonly enterUsd: number;
-  readonly exitUsd: number;
-}
-
-/** Split a round-trip cost into its entry and exit halves (for reporting). */
-export function splitRoundTripCostUsd(sizeUsd: number, model: CostModelConfig): SplitRoundTripCost {
-  return {
-    enterUsd: estimateEnterCostUsd(sizeUsd, model).totalUsd,
-    exitUsd: estimateExitCostUsd(sizeUsd, model).totalUsd,
   };
 }
 
