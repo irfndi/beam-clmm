@@ -93,38 +93,6 @@ export async function beamApiPost<T = unknown>(
   }
 }
 
-export async function beamApiGet<T = unknown>(
-  path: string,
-  options: { apiKey?: string } = {},
-): Promise<ApiResponse<T>> {
-  const headers: Record<string, string> = {};
-  if (options.apiKey) {
-    headers.Authorization = `Bearer ${options.apiKey}`;
-  }
-  try {
-    const response = await fetch(`${getApiBaseUrl()}${path}`, {
-      method: "GET",
-      headers,
-    });
-    if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status,
-        error: `Beam API error: ${response.status} ${response.statusText}`,
-      };
-    }
-    // SAFETY: the caller supplies T for the documented endpoint response shape.
-    const json = (await response.json()) as T;
-    return { ok: true, status: response.status, data: json };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
 export function readCredentials(): {
   apiKey: string;
   userId: string;
@@ -159,21 +127,6 @@ export async function requireRegistered(validate = false): Promise<BeamCredentia
     }
   }
   return credentials;
-}
-
-export function writeCredentials(creds: {
-  apiKey: string;
-  userId: string;
-  createdAt: string;
-}): void {
-  const dir = path.dirname(CREDENTIALS_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-  fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(creds, null, 2), {
-    mode: 0o600,
-  });
-  fs.chmodSync(CREDENTIALS_FILE, 0o600);
 }
 
 export function pingInstall(

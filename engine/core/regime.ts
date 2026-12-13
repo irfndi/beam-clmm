@@ -23,9 +23,6 @@ export interface RegimeInput {
   readonly volumeAuthenticityKnown: boolean;
 }
 
-/** Severity order for reporting: degraded is the most protective. */
-export const REGIME_ORDER: ReadonlyArray<Regime> = ["degraded", "volatile", "trending", "calm"];
-
 /**
  * Degraded → volatile → trending → calm. Degraded wins over everything: a
  * pool losing its TVL or showing fake volume is a capital-protection state,
