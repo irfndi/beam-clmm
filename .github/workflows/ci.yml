@@ -53,6 +53,14 @@ jobs:
       - name: Generate embedded sqlite-vec extension
         run: bun run scripts/generate-vec-embed.ts linux x64
 
+      # TLA+ model check of the decision-dispatch gates (verification/):
+      # real spec must verify, and deleting any single gate must break
+      # exactly its named invariant. Seconds-scale; 5m is a ceiling, not
+      # an expectation — a blowup here means the spec grew, not a hang.
+      - name: Formal verification (TLA+ via Everystate)
+        timeout-minutes: 5
+        run: bun scripts/check-verification.mjs
+
       - name: Type check
         run: bun run lint
 
