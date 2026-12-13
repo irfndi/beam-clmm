@@ -4086,37 +4086,81 @@ export const AdapterLive = Layer.effect(
               mints.add(key.currency0.toLowerCase());
               mints.add(key.currency1.toLowerCase());
             }
-            // Per-read timeout: the registry can hold hundreds of currencies and
-            // a single hanging RPC must never stall the whole cycle (observed
-            // 5min+ hang in the settlement sweep's holdings read). A timed-out
-            // token is skipped for this call; balances re-qualify next cycle.
+            // BR-6 (holdings): registry balanceOf reads batched into
+            // aggregate3 multicalls (chunks of 25 concurrent) instead of one
+            // RPC request per mint — hundreds of singles → a handful of
+            // requests. Per-chunk timeout preserved: the registry can hold
+            // hundreds of currencies and a single hanging RPC must never
+            // stall the whole cycle (observed 5min+ hang in the settlement
+            // sweep's holdings read). A timed-out chunk is skipped for this
+            // call; balances re-qualify next cycle. Mints already fetched
+            // above (native/stable) are not re-read.
             const TIMEOUT_MS = 3_000;
             const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
-              Promise.race([
-                p,
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
-              ]);
-            const reads = await Promise.all(
-              [...mints].map(async (mint) => {
+              new Promise<T | null>((resolve) => {
+                const timer = setTimeout(() => resolve(null), ms);
+                p.then(
+                  (v) => {
+                    clearTimeout(timer);
+                    resolve(v);
+                  },
+                  () => {
+                    clearTimeout(timer);
+                    resolve(null);
+                  },
+                );
+              });
+            const pending = [...mints].filter((mint) => !holdings.has(mint.toLowerCase()));
+            const CHUNK = 25;
+            const chunks: Array<ReadonlyArray<string>> = [];
+            for (let i = 0; i < pending.length; i += CHUNK) {
+              chunks.push(pending.slice(i, i + CHUNK));
+            }
+            const found: Array<{ mint: string; bal: bigint }> = [];
+            await Promise.all(
+              chunks.map(async (chunk) => {
                 try {
-                  const bal = await withTimeout(getBalance(mint, walletAddress), TIMEOUT_MS);
-                  if (bal === null || bal <= 0n) return null;
-                  const decimals =
-                    (await withTimeout(
-                      getDecimals(mint).catch(() => 0),
-                      TIMEOUT_MS,
-                    )) ?? 0;
-                  return { mint, bal, decimals } as const;
+                  const results = await withTimeout(
+                    aggregate3Read(
+                      chunk.map((mint) => ({
+                        target: getAddress(mint),
+                        allowFailure: true,
+                        callData: encodeFunctionData({
+                          abi: erc20Abi,
+                          functionName: "balanceOf",
+                          args: [walletAddress],
+                        }),
+                      })),
+                    ),
+                    TIMEOUT_MS,
+                  );
+                  if (results === null) return;
+                  chunk.forEach((mint, i) => {
+                    const result = results[i];
+                    if (result === undefined || !result.success) return;
+                    try {
+                      const bal = decodeFunctionResult({
+                        abi: erc20Abi,
+                        functionName: "balanceOf",
+                        data: result.returnData,
+                      });
+                      if (bal > 0n) found.push({ mint, bal });
+                    } catch {
+                      // Non-ERC20 target (empty returndata) — skip.
+                    }
+                  });
                 } catch {
-                  return null;
+                  // Chunk transport failure — skipped this call.
                 }
               }),
             );
-            for (const r of reads) {
-              if (r !== null && r.bal > 0n) {
-                holdings.set(r.mint, { amountAtomic: r.bal, decimals: r.decimals });
-              }
-            }
+            await Promise.all(
+              found.map(async ({ mint, bal }) => {
+                const decimals =
+                  (await withTimeout(getDecimals(mint).catch(() => 0), TIMEOUT_MS)) ?? 0;
+                holdings.set(mint, { amountAtomic: bal, decimals });
+              }),
+            );
           });
           return holdings;
         }),
