@@ -13,8 +13,10 @@
 export interface ClaimedReward {
   /** Reward mint (base58), or "unknown" when the pool exposes none. */
   readonly mint: string;
-  /** Claimed amount in the reward mint's atomic units (pre-transfer-fee). */
-  readonly amountAtomic: number;
+  /** Claimed amount in the reward mint's atomic units (pre-transfer-fee).
+   *  bigint: atomic amounts for 18-decimal tokens exceed 2^53, where a
+   *  number silently rounds. */
+  readonly amountAtomic: bigint;
   /** USD value at claim time; null when the mint price is unavailable. */
   readonly amountUsd: number | null;
 }
@@ -51,7 +53,9 @@ export interface RewardClaimMetadata {
   readonly txSignatures: ReadonlyArray<string>;
   readonly rewards: ReadonlyArray<{
     readonly mint: string;
-    readonly amountAtomic: number;
+    /** Decimal string: this payload is JSON-persisted (serializeJson would
+     *  drop it to null on a bigint), matching SettlementJobRecord strings. */
+    readonly amountAtomic: string;
     readonly amountUsd: number | null;
   }>;
 }
@@ -65,7 +69,7 @@ export function buildRewardClaimMetadata(args: {
     txSignatures: [...args.txSignatures],
     rewards: args.rewards.map((r) => ({
       mint: r.mint,
-      amountAtomic: r.amountAtomic,
+      amountAtomic: r.amountAtomic.toString(),
       amountUsd: r.amountUsd,
     })),
   };
