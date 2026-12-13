@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { Effect, Layer } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
-import { DbService } from "../engine/services.js";
+import { DbService, type DbApi } from "../engine/services.js";
+
+type AuditRecord = Parameters<DbApi["saveAudit"]>[0];
 import type { SettlementJobRecord } from "../engine/types.js";
 
 function run<T, R>(effect: Effect.Effect<T, Error, R>, layer: Layer.Layer<R, never, never>): T {
@@ -418,5 +420,111 @@ describe("DbService — getRecentSnapshots", () => {
       layer,
     );
     expect(result).toEqual({ two: 1, zero: 0 });
+  });
+});
+
+describe("DbService — retention pruning", () => {
+  const auditRow = (overrides: Partial<AuditRecord> = {}): AuditRecord => ({
+    id: "a1",
+    timestamp: 1_000,
+    cycleId: "c1",
+    poolAddress: "PoolA",
+    action: "HOLD",
+    confidence: 0.5,
+    reasoning: "r",
+    metricsJson: null,
+    riskResultJson: null,
+    executed: false,
+    paperTrading: true,
+    txSignature: null,
+    error: null,
+    ...overrides,
+  });
+
+  it("pruneAuditRows deletes only old non-executed error-free rows", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveAudit(auditRow({ id: "old-hold" }));
+        yield* db.saveAudit(auditRow({ id: "old-executed", executed: true }));
+        yield* db.saveAudit(auditRow({ id: "old-error", error: "boom" }));
+        yield* db.saveAudit(auditRow({ id: "recent", timestamp: 999_999_999 }));
+        const pruned = yield* db.pruneAuditRows(500_000);
+        const remaining = yield* db.getRecentAudit(10);
+        return { pruned, ids: remaining.map((r) => r.id).sort() };
+      }),
+      layer,
+    );
+    expect(result.pruned).toBe(1);
+    expect(result.ids).toEqual(["old-error", "old-executed", "recent"]);
+  });
+
+  it("pruneDecisionJournal and pruneSignalSnapshots delete rows older than cutoff", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveDecisionJournal({
+          id: "j-old",
+          timestamp: 1_000,
+          cycleId: "c1",
+          poolAddress: "PoolA",
+          positionId: null,
+          engine: "legacy",
+          kind: "proposed",
+          action: "HOLD",
+          confidence: 0.5,
+          reasoning: "r",
+          evUsd: null,
+          costUsd: null,
+          minSizeUsd: null,
+          regime: null,
+          factsJson: null,
+          signalsJson: null,
+          decisionJson: null,
+        });
+        yield* db.saveDecisionJournal({
+          id: "j-new",
+          timestamp: 999_999_999,
+          cycleId: "c2",
+          poolAddress: "PoolA",
+          positionId: null,
+          engine: "legacy",
+          kind: "proposed",
+          action: "HOLD",
+          confidence: 0.5,
+          reasoning: "r",
+          evUsd: null,
+          costUsd: null,
+          minSizeUsd: null,
+          regime: null,
+          factsJson: null,
+          signalsJson: null,
+          decisionJson: null,
+        });
+        yield* db.saveSignalSnapshot({
+          poolAddress: "PoolA",
+          timestamp: 1_000,
+          feeIlRatio: 1,
+          volumeAuthenticity: 0.5,
+          binUtilization: 0.5,
+          tvlUsd: 100,
+          tvlVelocity: 0,
+          volatilityStddev: 0.1,
+          binStep: 60,
+          action: "HOLD",
+          confidence: 0.5,
+        });
+        const journalPruned = yield* db.pruneDecisionJournal(500_000);
+        const signalPruned = yield* db.pruneSignalSnapshots(500_000);
+        const journal = yield* db.getRecentDecisionJournal(10);
+        return { journalPruned, signalPruned, journalIds: journal.map((j) => j.id) };
+      }),
+      layer,
+    );
+    expect(result.journalPruned).toBe(1);
+    expect(result.signalPruned).toBe(1);
+    expect(result.journalIds).toEqual(["j-new"]);
   });
 });
