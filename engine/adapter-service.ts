@@ -3061,43 +3061,67 @@ export const AdapterLive = Layer.effect(
      *  converted to USDG via the WETH/USDG pool. The on-chain sqrt price is
      *  the RAW token1/token0 ratio (wei units); scale by
      *  10^(decimals(mint) - decimals(base)) to get base per mint. */
-    async function discoverV3Candidates(
-      mint: string,
-    ): Promise<Array<{ pool: Address; base: string }>> {
+    type V3PriceCandidate = { pool: Address; base: string };
+
+    // BR-5: factory getPool mappings never change once a pool exists, so
+    // confirmed (mint, fee, base) pools are cached for the process life.
+    // Combos that returned the zero address are NOT marked known: a pool
+    // can be created there later and must be discoverable on the next
+    // price refresh. Warm calls skip the factory multicall entirely when
+    // every combo is known, else query only the unknown combos.
+    const v3PriceCandidateCache = new Map<
+      string,
+      { candidates: Array<V3PriceCandidate>; knownCombos: Set<string> }
+    >();
+
+    function decodeFactoryPool(
+      result: { readonly success?: boolean; readonly returnData: `0x${string}` } | undefined,
+    ): Address | null {
+      if (result === undefined) return null;
+      try {
+        const pool = decodeFunctionResult({
+          abi: v3FactoryAbi,
+          functionName: "getPool",
+          data: result.returnData,
+        });
+        return pool === "0x0000000000000000000000000000000000000000" ? null : getAddress(pool);
+      } catch {
+        return null;
+      }
+    }
+
+    async function discoverV3Candidates(mint: string): Promise<Array<V3PriceCandidate>> {
       const feeTiers = [3000, 500, 10_000] as const;
       const bases = [WETH9, STABLECOIN_MINT] as const;
-      const factoryResults = await aggregate3Read(
-        feeTiers.flatMap((fee) =>
-          bases.map((base) => ({
-            target: V3_FACTORY,
-            callData: encodeFunctionData({
-              abi: v3FactoryAbi,
-              functionName: "getPool",
-              args: [getAddress(mint), getAddress(base), fee],
-            }),
-          })),
-        ),
+      const combos = feeTiers.flatMap((fee) =>
+        bases.map((base) => ({ fee, base, key: `${fee}:${base.toLowerCase()}` })),
       );
-      const candidates: Array<{ pool: Address; base: string }> = [];
-      for (const [index] of feeTiers.entries()) {
-        for (const [baseIndex, base] of bases.entries()) {
-          const result = factoryResults[index * bases.length + baseIndex];
-          if (!result) continue;
-          try {
-            const pool = decodeFunctionResult({
-              abi: v3FactoryAbi,
-              functionName: "getPool",
-              data: result.returnData,
-            });
-            if (pool !== "0x0000000000000000000000000000000000000000") {
-              candidates.push({ pool: getAddress(pool), base });
-            }
-          } catch {
-            // fall through
-          }
-        }
+      const mintKey = mint.toLowerCase();
+      const cached = v3PriceCandidateCache.get(mintKey);
+      const missing = combos.filter((combo) => !(cached?.knownCombos.has(combo.key) ?? false));
+      if (cached !== undefined && missing.length === 0) {
+        return [...cached.candidates];
       }
-      return candidates;
+      const factoryResults = await aggregate3Read(
+        missing.map((combo) => ({
+          target: V3_FACTORY,
+          callData: encodeFunctionData({
+            abi: v3FactoryAbi,
+            functionName: "getPool",
+            args: [getAddress(mint), getAddress(combo.base), combo.fee],
+          }),
+        })),
+      );
+      const entry = cached ?? { candidates: [], knownCombos: new Set<string>() };
+      missing.forEach((combo, index) => {
+        const pool = decodeFactoryPool(factoryResults[index]);
+        if (pool !== null) {
+          entry.candidates.push({ pool, base: combo.base });
+          entry.knownCombos.add(combo.key);
+        }
+      });
+      v3PriceCandidateCache.set(mintKey, entry);
+      return [...entry.candidates];
     }
 
     function priceForCandidate(
