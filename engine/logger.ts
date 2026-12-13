@@ -13,15 +13,74 @@ export interface LogEntry {
   data?: unknown;
 }
 
-const AUDIT_PATH = getBeamLogsPath();
+const AUDIT_PATH = process.env.BEAM_LOG_PATH ?? getBeamLogsPath();
 let auditStream: fs.WriteStream | null = null;
+
+// Size-based rotation for the audit trail (it previously grew unbounded:
+// ~1.2MB/day → ~445MB/yr on the live host). At BEAM_LOG_MAX_BYTES
+// (default 10MB) the file is renamed to .1 (older generations shift to
+// .2/.3, the oldest is dropped) and a fresh file opened. Lines emitted
+// while a rotation is in flight are buffered and flushed after reopen.
+const LOG_MAX_BYTES = ((): number => {
+  const parsed = Number(process.env.BEAM_LOG_MAX_BYTES);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 10 * 1024 * 1024;
+})();
+const LOG_KEEP_GENERATIONS = 3;
+let auditBytesWritten = 0;
+let rotating = false;
+const pendingLines: string[] = [];
 
 function getAuditStream(): fs.WriteStream {
   if (!auditStream) {
     fs.mkdirSync(path.dirname(AUDIT_PATH), { recursive: true, mode: 0o700 });
     auditStream = fs.createWriteStream(AUDIT_PATH, { flags: "a" });
+    try {
+      auditBytesWritten = fs.statSync(AUDIT_PATH).size;
+    } catch {
+      auditBytesWritten = 0;
+    }
   }
   return auditStream;
+}
+
+function rotateAuditLog(firstLine: string): void {
+  rotating = true;
+  pendingLines.push(firstLine);
+  const reopen = (): void => {
+    try {
+      for (let gen = LOG_KEEP_GENERATIONS - 1; gen >= 1; gen--) {
+        const from = `${AUDIT_PATH}.${gen}`;
+        if (fs.existsSync(from)) fs.renameSync(from, `${AUDIT_PATH}.${gen + 1}`);
+      }
+      if (fs.existsSync(AUDIT_PATH)) fs.renameSync(AUDIT_PATH, `${AUDIT_PATH}.1`);
+    } catch {
+      // Rotation is best-effort: if renaming fails, keep appending to the
+      // current file rather than losing log lines.
+    }
+    auditStream = null;
+    auditBytesWritten = 0;
+    rotating = false;
+    const buffered = pendingLines.splice(0, pendingLines.length);
+    for (const line of buffered) writeAuditLine(line);
+  };
+  if (auditStream) {
+    auditStream.end(reopen);
+  } else {
+    reopen();
+  }
+}
+
+function writeAuditLine(line: string): void {
+  if (rotating) {
+    pendingLines.push(line);
+    return;
+  }
+  auditBytesWritten += Buffer.byteLength(line);
+  if (auditBytesWritten > LOG_MAX_BYTES) {
+    rotateAuditLog(line);
+    return;
+  }
+  getAuditStream().write(line);
 }
 
 const LEVEL_COLOR = {
@@ -50,7 +109,7 @@ function emit(level: LogLevel, component: string, msg: string, data?: unknown) {
     console.log(line, data ?? "");
   }
 
-  getAuditStream().write(JSON.stringify(entry) + "\n");
+  writeAuditLine(JSON.stringify(entry) + "\n");
 }
 
 export function createLogger(component: string) {
