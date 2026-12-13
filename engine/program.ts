@@ -2625,7 +2625,9 @@ function creditSweptRewards(
             kind: "exit_sweep_reward",
             rewards: sweptRewards.map((r) => ({
               mint: r.mint,
-              amountAtomic: r.amountAtomic,
+              // JSON-persisted metadata: decimal string (bigint would make
+              // serializeJson drop the whole event metadata to null).
+              amountAtomic: r.amountAtomic.toString(),
               amountUsd: r.amountUsd,
             })),
           },
