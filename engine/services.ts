@@ -1184,6 +1184,11 @@ export interface DbApi {
   ) => Effect.Effect<{ rangePct: number; samples: number } | null, Error>;
   readonly getSnapshotCount: (poolAddress: string) => Effect.Effect<number, Error>;
   readonly pruneSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
+  /** Deletes non-executed, error-free audit rows older than the cutoff
+   *  (executed/error rows are financial history and are kept). */
+  readonly pruneAuditRows: (olderThanMs: number) => Effect.Effect<number, Error>;
+  readonly pruneDecisionJournal: (olderThanMs: number) => Effect.Effect<number, Error>;
+  readonly pruneSignalSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
   readonly getRotationObservations: () => Effect.Effect<
     ReadonlyArray<{
       readonly pairKey: string;

@@ -872,6 +872,34 @@ export const DbLive = (dbPath?: string) =>
             return row?.n ?? 0;
           }),
 
+        pruneAuditRows: (olderThanMs) =>
+          Effect.sync(() => {
+            runOne(
+              db,
+              `DELETE FROM audit
+               WHERE timestamp < ?
+                 AND (executed IS NULL OR executed = 0)
+                 AND (error IS NULL OR error = '')`,
+              olderThanMs,
+            );
+            const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
+            return row?.n ?? 0;
+          }),
+
+        pruneDecisionJournal: (olderThanMs) =>
+          Effect.sync(() => {
+            runOne(db, "DELETE FROM decision_journal WHERE timestamp < ?", olderThanMs);
+            const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
+            return row?.n ?? 0;
+          }),
+
+        pruneSignalSnapshots: (olderThanMs) =>
+          Effect.sync(() => {
+            runOne(db, "DELETE FROM signal_snapshots WHERE timestamp < ?", olderThanMs);
+            const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
+            return row?.n ?? 0;
+          }),
+
         getRotationObservations: () =>
           Effect.sync(() => {
             const rows = queryAll<{

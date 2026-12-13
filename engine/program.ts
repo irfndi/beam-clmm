@@ -6731,6 +6731,8 @@ export const program = Effect.gen(function* () {
       yield* memory.pruneExpired().pipe(Effect.ignore);
       // Prune pool_snapshots past the retention window (they grow every
       // cycle). Runs at most once per day; the first cycle prunes immediately.
+      // Audit/journal/signal retention ride the same daily gate (executed
+      // and error audit rows are never pruned; 0 days disables a table).
       const nowForPrune = Date.now();
       if (nowForPrune - lastSnapshotPruneAt > SNAPSHOT_PRUNE_INTERVAL_MS) {
         lastSnapshotPruneAt = nowForPrune;
@@ -6742,6 +6744,37 @@ export const program = Effect.gen(function* () {
             retentionDays: config.snapshotRetentionDays,
           });
         }
+        const pruneIfEnabled = (
+          days: number,
+          prune: (olderThanMs: number) => Effect.Effect<number, Error>,
+          label: string,
+        ): Effect.Effect<void, never> =>
+          days > 0
+            ? prune(nowForPrune - days * 86_400_000).pipe(
+                Effect.tap((n) =>
+                  n > 0
+                    ? Effect.sync(() =>
+                        console.info(`[retention] Pruned old ${label} rows`, {
+                          pruned: n,
+                          retentionDays: days,
+                        }),
+                      )
+                    : Effect.void,
+                ),
+                Effect.ignore,
+              )
+            : Effect.void;
+        yield* pruneIfEnabled(config.auditRetentionDays, db.pruneAuditRows, "audit");
+        yield* pruneIfEnabled(
+          config.decisionJournalRetentionDays,
+          db.pruneDecisionJournal,
+          "decision_journal",
+        );
+        yield* pruneIfEnabled(
+          config.signalRetentionDays,
+          db.pruneSignalSnapshots,
+          "signal_snapshots",
+        );
       }
       // Report engine status to the Beam Cloud API after every scan cycle.
       // PnL is the aggregate UNREALIZED figure across tracked positions and
