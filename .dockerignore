@@ -24,6 +24,11 @@ logs/
 *.db-shm
 *.db-wal
 /data/
+.data/
+
+# Release artifacts / bundle staging
+*.tar.gz
+.beam-bundle-stage/
 chroma-data/
 
 # Test coverage
