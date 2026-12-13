@@ -79,11 +79,6 @@ function rebuild(
     reasoning,
     ...(positionId !== undefined && { positionId }),
     ...(positionSizeUsd !== undefined && positionSizeUsd > 0 && { positionSizeUsd }),
-    ...(legacy.positionMode !== undefined && { positionMode: legacy.positionMode }),
-    ...(legacy.tpLadderJson !== undefined && { tpLadderJson: legacy.tpLadderJson }),
-    ...(legacy.invalidationStopPrice !== undefined && {
-      invalidationStopPrice: legacy.invalidationStopPrice,
-    }),
   };
 }
 

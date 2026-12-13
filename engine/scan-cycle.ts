@@ -47,7 +47,6 @@ export interface ScanCycleDeps {
   readonly setConsecutiveExecutionFailures: (value: number) => void;
 
   readonly refreshAutonomousCandidates: (scanOrdinal: number) => Effect.Effect<void, never, never>;
-  readonly refreshFallenAngelCandidates: (scanOrdinal: number) => Effect.Effect<void, never, never>;
   readonly refreshHarvestBook: () => Effect.Effect<void, never, never>;
   readonly refreshMarketUniverse: (now: number) => Effect.Effect<void, never, never>;
   readonly rebuildPoolsToScan: () => void;
@@ -106,7 +105,6 @@ export function createScanCycle(deps: ScanCycleDeps): ScanCycle {
       deps.resetPositionValues();
 
       yield* deps.refreshAutonomousCandidates(deps.getScanCount());
-      yield* deps.refreshFallenAngelCandidates(deps.getScanCount());
       yield* deps.refreshHarvestBook();
       yield* deps.refreshMarketUniverse(Date.now());
       // The universe refresh may have rebuilt the market top-K — make the

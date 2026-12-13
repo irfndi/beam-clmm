@@ -71,7 +71,6 @@ export interface DbConfigSpec {
 /**
  * The allowlist of DB-overridable keys. Deliberately small and conservative:
  * strategy/risk knobs a user might want persistent without touching .env.
- * New fallen-angel keys join here when the gate config lands (Wave C).
  */
 export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "MIN_POOL_TVL_USD", kind: "number", field: "minPoolTvlUsd", min: 0 },
@@ -97,67 +96,6 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "ALERTS_ENABLED", kind: "boolean", field: "alertsEnabled" },
   { envKey: "ALERT_COOLDOWN_MINUTES", kind: "number", field: "alertCooldownMinutes", min: 1 },
   { envKey: "ALERT_FEE_MILESTONE_USD", kind: "number", field: "alertFeeMilestoneUsd", min: 0.01 },
-  { envKey: "FALLEN_ANGEL_ENABLED", kind: "boolean", field: "fallenAngelEnabled" },
-  { envKey: "FALLEN_ANGEL_MIN_TVL_USD", kind: "number", field: "fallenAngelMinTvlUsd", min: 0 },
-  {
-    envKey: "FALLEN_ANGEL_MIN_DRAWDOWN_PCT",
-    kind: "number",
-    field: "fallenAngelMinDrawdownPct",
-    min: 0,
-    max: 1,
-  },
-  {
-    envKey: "FALLEN_ANGEL_MAX_DRAWDOWN_PCT",
-    kind: "number",
-    field: "fallenAngelMaxDrawdownPct",
-    min: 0,
-    max: 1,
-  },
-  {
-    envKey: "FALLEN_ANGEL_VOL_BASELINE_MIN",
-    kind: "number",
-    field: "fallenAngelVolBaselineMin",
-    min: 0,
-  },
-  {
-    envKey: "FALLEN_ANGEL_VOL_BASELINE_MAX",
-    kind: "number",
-    field: "fallenAngelVolBaselineMax",
-    min: 0,
-  },
-  {
-    envKey: "FALLEN_ANGEL_MAX_RUGCHECK_SCORE",
-    kind: "number",
-    field: "fallenAngelMaxRugcheckScore",
-    min: 0,
-    max: 100,
-  },
-  {
-    envKey: "FALLEN_ANGEL_MIN_HOLDERS",
-    kind: "number",
-    field: "fallenAngelMinHolders",
-    min: 1,
-  },
-  {
-    envKey: "FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT",
-    kind: "number",
-    field: "fallenAngelMaxTop10HolderPct",
-    min: 0,
-    max: 1,
-  },
-  {
-    envKey: "FALLEN_ANGEL_INVALIDATION_STOP_PCT",
-    kind: "number",
-    field: "fallenAngelInvalidationStopPct",
-    min: 0,
-    max: 1,
-  },
-  {
-    envKey: "FALLEN_ANGEL_MAX_POSITIONS",
-    kind: "number",
-    field: "fallenAngelMaxPositions",
-    min: 1,
-  },
   // ── Market-scan mode (DB-overridable; applied on the next engine start) ─
   { envKey: "MARKET_SCAN_ENABLED", kind: "boolean", field: "marketScanEnabled" },
   {

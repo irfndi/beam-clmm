@@ -143,10 +143,6 @@ import {
   type DepegLiquiditySignals,
 } from "./depeg-liquidity-detector.js";
 import { CopySignalLive, applyCopySignalBoost } from "./copy-trading-signals.js";
-import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
-import { identifyAssetMint } from "./fallen-angel-service.js";
-import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } from "./tp-ladder.js";
-import { getGeckoPoolOhlcv, type GeckoOhlcvSignals } from "./gecko-ohlcv-service.js";
 import {
   challengePoolScore,
   challengeRangeFromVolatility,
@@ -168,7 +164,6 @@ import {
   type RotationConfig,
 } from "./rotation-controller.js";
 import { createPublicClient, http, type Address } from "viem";
-import { getRugCheckReport, type RugCheckReport } from "./rugcheck-service.js";
 import type {
   AgentDecision,
   AgentProposal,
@@ -1391,9 +1386,6 @@ function executePaperEnter(
       cumulativeRewardsClaimedUsd: 0,
       closedAt: null,
       realizedPnlUsd: null,
-      positionMode: decision.positionMode ?? null,
-      tpLadderJson: decision.tpLadderJson ?? null,
-      invalidationStopPrice: decision.invalidationStopPrice ?? null,
     };
     trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
@@ -2052,9 +2044,6 @@ function buildLiveEnterPosition(
     cumulativeRewardsClaimedUsd: 0,
     closedAt: null,
     realizedPnlUsd: null,
-    positionMode: decision.positionMode ?? null,
-    tpLadderJson: decision.tpLadderJson ?? null,
-    invalidationStopPrice: decision.invalidationStopPrice ?? null,
   };
 }
 
@@ -3404,33 +3393,6 @@ function evaluateExitIlDominance(input: {
   return null;
 }
 
-function evaluateExitFallenAngel(input: {
-  readonly fallenAngelEnabled: boolean;
-  readonly positionMode: string | null | undefined;
-  readonly tpLadderJson: string | null | undefined;
-  readonly invalidationStopPrice: number | null | undefined;
-  readonly currentPrice: number;
-}): { readonly status: "tp" | "invalidation"; readonly reasoning: string } | null {
-  if (input.fallenAngelEnabled !== true) return null;
-  if (input.positionMode !== "fallen-angel") return null;
-  const ladder = parseTpLadder(input.tpLadderJson);
-  if (ladder === null || input.invalidationStopPrice == null) return null;
-  const evaluation = evaluateTpLadder(input.currentPrice, ladder, input.invalidationStopPrice);
-  if (evaluation.status === "invalidation") {
-    return {
-      status: "invalidation",
-      reasoning: `[fa-invalidation] Price ${input.currentPrice.toFixed(6)} <= invalidation stop ${input.invalidationStopPrice.toFixed(6)} — thesis broken`,
-    };
-  }
-  if (evaluation.status === "tp" && evaluation.rungReached) {
-    return {
-      status: "tp",
-      reasoning: `[fa-tp-ladder] Price ${input.currentPrice.toFixed(6)} reached target ${evaluation.rungReached.targetPrice.toFixed(6)} — scale out ${(evaluation.scaleOutFraction ?? 0) * 100}%`,
-    };
-  }
-  return null;
-}
-
 function buildW15ExitOutcome(
   signals: DepegLiquiditySignals,
   poolAddress: string,
@@ -4557,15 +4519,6 @@ export const program = Effect.gen(function* () {
   const autonomousCandidateWallet = executionWalletAddress ?? "paper";
   const autonomousCandidates = new Map<string, TokenCandidateRecord>();
   const autonomousCandidatePools = new Set<string>();
-  // Fallen-angel candidates (Wave 19): pools that cleared the fallen-angel
-  // gate (RugCheck security + GeckoTerminal drawdown/vol). Opt-in, inert when
-  // FALLEN_ANGEL_ENABLED is off. `fallenAngelSignals` carries the per-pool
-  // qualification so the ENTER gate can re-confirm without re-fetching.
-  const fallenAngelCandidatePools = new Set<string>();
-  const fallenAngelSignals = new Map<
-    string,
-    { readonly assetMint: string; readonly drawdownPct: number }
-  >();
   const autonomousCandidatePoolAddresses = new Set<string>();
 
   yield* loadPersistedCandidates();
@@ -4614,7 +4567,7 @@ export const program = Effect.gen(function* () {
 
   // Rebuild the active scan set: the approved (watchlist) snapshot, the
   // market-scan top-K (ranked by the freshest gate), eligible autonomous
-  // candidates and fallen-angel candidates. Called after every reconcile AND
+  // candidates. Called after every reconcile AND
   // right after the market universe refresh so a fresh gate is never blocked
   // by a stale set.
   const rebuildPoolsToScan = (): void => {
@@ -4623,9 +4576,6 @@ export const program = Effect.gen(function* () {
       if (!poolsToScan.includes(poolAddress)) poolsToScan.push(poolAddress);
     }
     for (const poolAddress of autonomousCandidatePools) {
-      if (!poolsToScan.includes(poolAddress)) poolsToScan.push(poolAddress);
-    }
-    for (const poolAddress of fallenAngelCandidatePools) {
       if (!poolsToScan.includes(poolAddress)) poolsToScan.push(poolAddress);
     }
     for (const poolAddress of harvestBookPools) {
@@ -4848,94 +4798,6 @@ export const program = Effect.gen(function* () {
       for (const poolAddress of advanced.eligiblePoolAddresses) {
         autonomousCandidatePools.add(poolAddress);
         if (!poolsToScan.includes(poolAddress)) poolsToScan.push(poolAddress);
-      }
-    });
-
-  // Fallen-angel discovery refresh (Wave 19). Opt-in via FALLEN_ANGEL_ENABLED.
-  // Re-runs the gate each cycle over a fresh discovery page (any TVL above
-  // fallenAngelMinTvlUsd) and feeds qualified pools into poolsToScan. RugCheck
-  // reports are cached per mint for the process lifetime so repeat pages do
-  // not re-fetch; the gecko OHLCV fetch is shared with the main stats path and
-  // bounded by the discovery page size.
-  const refreshFallenAngelCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
-    Effect.gen(function* () {
-      if (config.fallenAngelEnabled !== true || !shouldDiscoverPools(config)) return;
-      const discovered = yield* (
-        adapter
-          .discoverPools(scanOrdinal)
-          // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DiscoveredPool>))
-      );
-      if (discovered.length === 0) return;
-
-      const rugcheckCache = new Map<string, RugCheckReport | null>();
-      const fetchSignals = async (pool: {
-        readonly address: string;
-        readonly tokenX: string;
-        readonly tokenY: string;
-      }) => {
-        // Single-sourced asset-leg resolution (same helper the gate uses), so
-        // the RugCheck report is fetched for the exact mint the gate evaluates.
-        const assetMint = identifyAssetMint(
-          pool.tokenX,
-          pool.tokenY,
-          config.stablecoinMints,
-          NATIVE_MINT,
-        );
-        const ohlcv: GeckoOhlcvSignals | null = await getGeckoPoolOhlcv(pool.address);
-        let rugcheck: RugCheckReport | null = null;
-        if (assetMint) {
-          if (!rugcheckCache.has(assetMint)) {
-            rugcheckCache.set(assetMint, await getRugCheckReport(assetMint));
-          }
-          rugcheck = rugcheckCache.get(assetMint) ?? null;
-        }
-        return { ohlcv, rugcheck };
-      };
-
-      const result = yield* Effect.promise(() =>
-        evaluateFallenAngelDiscovery(
-          discovered.filter(
-            (p) => Number.isFinite(p.tvlUsd) && p.tvlUsd >= (config.fallenAngelMinTvlUsd ?? 0),
-          ),
-          {
-            minTvlUsd: config.fallenAngelMinTvlUsd ?? 0,
-            minDrawdownPct: config.fallenAngelMinDrawdownPct ?? 0.6,
-            maxDrawdownPct: config.fallenAngelMaxDrawdownPct ?? 0.95,
-            volBaselineMin: config.fallenAngelVolBaselineMin ?? 0.02,
-            volBaselineMax: config.fallenAngelVolBaselineMax ?? 0.35,
-            maxRugcheckScore: config.fallenAngelMaxRugcheckScore ?? 60,
-            minHolders: config.fallenAngelMinHolders ?? 300,
-            maxTop10HolderPct: config.fallenAngelMaxTop10HolderPct ?? 0.5,
-          },
-          config.stablecoinMints,
-          NATIVE_MINT,
-          fetchSignals,
-        ),
-      );
-
-      fallenAngelCandidatePools.clear();
-      fallenAngelSignals.clear();
-      for (const qualified of result.qualified) {
-        fallenAngelCandidatePools.add(qualified.poolAddress);
-        fallenAngelSignals.set(qualified.poolAddress, {
-          assetMint: qualified.assetMint,
-          drawdownPct: qualified.drawdownPct,
-        });
-        if (!poolsToScan.includes(qualified.poolAddress)) {
-          poolsToScan.push(qualified.poolAddress);
-        }
-      }
-      if (result.qualified.length > 0) {
-        logger.info(`Fallen-angel discovery: ${result.qualified.length} qualified pool(s)`, {
-          pools: result.qualified.map((q) => q.poolAddress),
-        });
-      }
-      for (const rejected of result.rejected.slice(0, 5)) {
-        logger.debug("Fallen-angel candidate rejected", {
-          pool: rejected.poolAddress,
-          reasons: rejected.reasons,
-        });
       }
     });
 
@@ -6979,7 +6841,6 @@ export const program = Effect.gen(function* () {
       consecutiveExecutionFailures = value;
     },
     refreshAutonomousCandidates,
-    refreshFallenAngelCandidates,
     refreshHarvestBook,
     refreshMarketUniverse,
     rebuildPoolsToScan,
@@ -8087,30 +7948,10 @@ export const program = Effect.gen(function* () {
             );
 
             // Strategy table: the first non-null branch wins. Priority order
-            // matches the legacy else-if chain (fallen-angel lifecycle > W15
-            // fast EXIT > IL dominance > pool degradation).
+            // matches the legacy else-if chain (W15 fast EXIT > IL dominance >
+            // pool degradation).
             if (decision === null) {
               const exitBranches: Array<() => PositionExitBranchOutcome | null> = [
-                () => {
-                  const lifecycle = evaluateExitFallenAngel({
-                    fallenAngelEnabled: config.fallenAngelEnabled === true,
-                    positionMode: pos.positionMode,
-                    tpLadderJson: pos.tpLadderJson,
-                    invalidationStopPrice: pos.invalidationStopPrice,
-                    currentPrice: pool.currentPrice,
-                  });
-                  if (lifecycle === null) return null;
-                  return {
-                    decision: {
-                      action: "EXIT",
-                      poolAddress,
-                      positionId: pos.positionId,
-                      confidence: 1,
-                      reasoning: lifecycle.reasoning,
-                    },
-                    ...noExitSideEffects,
-                  };
-                },
                 () => {
                   // Brand-new positions: ignore liquidity-drain alone for 30m —
                   // free-RPC stats collapses look like drains right after mint
@@ -9152,107 +8993,6 @@ export const program = Effect.gen(function* () {
                   }
                 });
               yield* runEnterCooldownGate();
-
-              // ── Fallen-angel ENTER (Wave 19) ───────────────────────────────
-              // A pool that cleared the fallen-angel gate (RugCheck security +
-              // GeckoTerminal drawdown/vol) enters on the MEAN-REVERSION thesis:
-              // the fee-harvesting quality gates below ([fee-il-gate], ×1.5
-              // candidate conditions, weighted score) do not apply — a deeply
-              // drawn-down token has thin fee/IL by construction. Allocation,
-              // token-risk and the risk tail still run verbatim. The decision
-              // carries the FA lifecycle (ladder + invalidation) so execution
-              // stamps the position row.
-              const runFallenAngelEnter = (): Effect.Effect<void, Error> =>
-                Effect.gen(function* () {
-                  const faSignal = fallenAngelSignals.get(poolAddress);
-                  const openFaPositions = Array.from(trackedPositions.values()).filter(
-                    (p) => p.positionMode === "fallen-angel",
-                  ).length;
-                  const faMaxPositions = config.fallenAngelMaxPositions ?? 2;
-                  if (
-                    !enterGateRejected &&
-                    config.fallenAngelEnabled === true &&
-                    faSignal !== undefined &&
-                    openFaPositions < faMaxPositions
-                  ) {
-                    const faLadder = buildTpLadder(pool.currentPrice, {
-                      rungs: config.fallenAngelTpRungs ?? [0.15, 0.3, 0.5],
-                      fractions: config.fallenAngelTpFractions ?? [0.4, 0.3, 0.3],
-                      invalidationStopPct: config.fallenAngelInvalidationStopPct ?? 0.25,
-                    });
-                    const faProposedSizeUsd = computeEntrySizeUsd({
-                      walletBalanceUsd,
-                      portfolioValueUsd,
-                      equityFractionUsd: config.entrySizeEquityFraction,
-                      tvlUsd: pool.tvlUsd,
-                      maxSizeUsd: config.maxEntrySizeUsd,
-                      tvlFractionUsd: config.entrySizeTvlFraction,
-                      floorUsd: config.entrySizeFloorUsd,
-                    });
-                    const faAllocation = evaluatePerPoolAllocation({
-                      proposedDepositUsd: faProposedSizeUsd,
-                      portfolioValueUsd,
-                      openPositions,
-                      maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
-                      maxOpenPositions: config.maxOpenPositions,
-                      poolAddress,
-                      maxPositionsPerPool: config.maxPositionsPerPool,
-                      poolTvlUsd: pool.tvlUsd,
-                      countedOpenPositions: ownBookPositionCounts(
-                        trackedPositions,
-                        poolAddress,
-                        config.paperTrading,
-                      ).open,
-                      countedPoolPositions: ownBookPositionCounts(
-                        trackedPositions,
-                        poolAddress,
-                        config.paperTrading,
-                      ).pool,
-                      ...(config.challengePoolShareCapPct !== undefined
-                        ? { challengePoolShareCapPct: config.challengePoolShareCapPct }
-                        : {}),
-                    });
-                    if (!faAllocation.approved) {
-                      console.info(
-                        `[fa-alloc-gate] Skipping FA ENTER ${poolAddress} — ${faAllocation.reason}`,
-                      );
-                      yield* audit
-                        .recordDecision({
-                          timestamp: Date.now(),
-                          cycleId,
-                          poolAddress,
-                          action: "ENTER",
-                          confidence: 0,
-                          reasoning: `[fa-alloc-gate] ${faAllocation.reason}`,
-                          metrics,
-                          riskResult: {
-                            approved: false,
-                            reason: `[fa-alloc-gate] ${faAllocation.reason}`,
-                          },
-                          executed: false,
-                          paperTrading: config.paperTrading,
-                        })
-                        .pipe(Effect.ignore);
-                      enterGateRejected = true;
-                    } else if (faLadder !== null) {
-                      rawDecisions.push({
-                        action: "ENTER",
-                        poolAddress,
-                        confidence: 0.75,
-                        reasoning: `Fallen-angel: ${faSignal.assetMint} down ${(faSignal.drawdownPct * 100).toFixed(0)}% from ATH, RugCheck-clean, TVL $${pool.tvlUsd.toFixed(0)}`,
-                        positionSizeUsd: faAllocation.adjustedDepositUsd,
-                        positionMode: "fallen-angel",
-                        tpLadderJson: serializeTpLadder(faLadder.ladder) ?? undefined,
-                        invalidationStopPrice: faLadder.invalidationPrice,
-                      });
-                      // Consume the ENTER slot: the FA branch already pushed the
-                      // decision, so the quality gates below must not run and push a
-                      // duplicate ENTER for the same pool this cycle.
-                      enterGateRejected = true;
-                    }
-                  }
-                });
-              yield* runFallenAngelEnter();
 
               const runEnterFeeIlGate = (): Effect.Effect<void, Error> =>
                 Effect.gen(function* () {
