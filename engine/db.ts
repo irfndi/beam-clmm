@@ -1127,6 +1127,27 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    version: 29,
+    name: "audit_timestamp_index_drop_dup_snapshot_index",
+    up(db) {
+      // getRecentAudit is ORDER BY timestamp DESC LIMIT ? over the largest
+      // table in the DB; without an index it is a full SCAN + temp b-tree
+      // on every call. (Guarded: DBs upgraded from a mid-version fixture
+      // may not have the v1 audit table.)
+      const auditExists =
+        db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit'").get() !==
+        null;
+      if (auditExists) {
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit(timestamp);`);
+      }
+      // v4 created idx_snapshots_pool_time; v7 added the identical UNIQUE
+      // index uniq_snapshots_pool_time, which the planner already prefers.
+      // The non-unique duplicate only costs write amplification on every
+      // snapshot insert plus its storage.
+      db.exec(`DROP INDEX IF EXISTS idx_snapshots_pool_time;`);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {
