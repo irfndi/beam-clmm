@@ -509,18 +509,6 @@ export interface AdapterApi {
     mints: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<TokenPriceEvidence>, Error>;
   readonly getTokenDecimals: (mintAddress: string) => Effect.Effect<number, Error>;
-  /**
-   * On-chain mint/freeze authority for a token mint, from the parsed mint
-   // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-   * account. The mint authority doubles as the documented deployer fallback
-   * for the deployer blacklist; the freeze authority feeds the safety
-   * screening (freeze-authority-enabled tokens are rejected). Callers treat
-   // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-   * RPC failures as fail-open.
-   */
-  readonly getMintAuthorities: (
-    mintAddress: string,
-  ) => Effect.Effect<{ mintAuthority: string | null; freezeAuthority: string | null }, Error>;
   readonly swapToken?: (
     inputMint: string,
     outputMint: string,

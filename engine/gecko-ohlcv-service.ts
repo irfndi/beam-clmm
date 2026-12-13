@@ -10,8 +10,7 @@ import { GECKO_NETWORK_SLUG } from "./chain-registry.js";
  * all-time high. GeckoTerminal's keyless public pool OHLCV endpoint gives a
  * long daily series (default 180 candles) from real on-chain data.
  *
- * Module-function design (clone of `gecko-terminal-service.ts` and
- * `token-risk-service.ts`): plain exported functions with an injectable
+ * Module-function design (clone of `gecko-terminal-service.ts``gecko-terminal-service.ts`): plain exported functions with an injectable
  * `fetchImpl`, NOT an Effect Context.Tag, so adding it does not ripple through
  * the test layers. All network failure paths return null (fail-open) — a
  * missing OHLCV means "drawdown unknown", which the caller treats as

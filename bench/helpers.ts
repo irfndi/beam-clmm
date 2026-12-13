@@ -166,16 +166,11 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     depegRelativePct: 0.02,
     liquidityDrainPct: 0.5,
     liquidityDrainLookbackSnapshots: 2,
-    freezeSmartScreening: false,
     // Pinned false (production default is true) to keep existing engine tests byte-identical.
     ilProtectionEnabled: false,
     ilDominanceExitFactor: 2,
     ilDominanceMinUsd: 5,
     dustExitUsd: 5,
-    // Pinned false (production default is true) so the token-risk overlay never
-    // fires for the existing ~80 test files; feature tests enable it explicitly.
-    jupiterTokenRiskEnabled: false,
-    jupiterTokenRiskCacheTtlMin: 30,
     // Pinned false (production default true) so the gecko secondary stats source
     // never touches the network for the existing program tests; stats-pipeline
     // tests opt in explicitly.

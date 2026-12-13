@@ -40,8 +40,6 @@ import { stringifySafe } from "../engine/bigint-json.js";
 
 // ─── Wave 2: phantom EXITs, portfolio math, HOLD spam, snapshot retention ────
 
-type MintAuthorities = { mintAuthority: string | null; freezeAuthority: string | null };
-const NO_AUTHORITIES: MintAuthorities = { mintAuthority: null, freezeAuthority: null };
 
 /** GeckoTerminal overlay fixture (the EVM stats source). */
 function makeGeckoStats(overrides: Partial<GeckoStats> = {}): GeckoStats {
@@ -120,7 +118,6 @@ function makeAdapter(
     getTokenBalance: () => Effect.succeed(0n),
     getTokenPrices: () => Effect.succeed({}),
     getTokenDecimals: () => Effect.succeed(9),
-    getMintAuthorities: () => Effect.succeed(NO_AUTHORITIES),
     ...overrides,
     // SAFETY: This partial adapter fixture implements only the methods exercised by the surrounding test.
   } as AdapterApi;
