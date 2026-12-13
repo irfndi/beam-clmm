@@ -3750,9 +3750,78 @@ export const AdapterLive = Layer.effect(
     // change so the log queries run at most once per window.
     const v4OwnedIdsCache = new Map<
       string,
-      { ids: bigint[]; balance: number; scannedAt: number }
+      {
+        ids: bigint[];
+        balance: number;
+        scannedAt: number;
+        /** First block not yet scanned (undefined = never fully scanned). */
+        nextFromBlock: bigint | undefined;
+        /** Latest-transfer-wins ownership state, merged incrementally. */
+        latest: Map<string, { to: string; order: bigint }>;
+      }
     >();
     const V4_OWNED_IDS_TTL_MS = 15 * 60 * 1000;
+
+    type V4TransferLogLike = {
+      readonly args: { readonly id?: bigint | undefined; readonly to?: string | undefined };
+      readonly blockNumber?: bigint | null;
+      readonly logIndex?: number;
+    };
+
+    /** Partial-scan handling: returns last-known ids when a checkpointed
+     *  state exists (never cache partial ownership over it), else null
+     *  meaning "proceed with whichever side answered". */
+    function v4PartialScanIds(
+      cached: { ids: bigint[]; nextFromBlock: bigint | undefined } | undefined,
+      toWallet: unknown,
+      fromWallet: unknown,
+      owner: Address,
+    ): bigint[] | null {
+      if (toWallet !== null && fromWallet !== null) return null;
+      logger.warn("v4 position enumeration log query failed", {
+        owner: owner.slice(0, 10),
+        toWallet: toWallet === null ? "failed" : "ok",
+        fromWallet: fromWallet === null ? "failed" : "ok",
+      });
+      return cached?.nextFromBlock !== undefined ? cached.ids : null;
+    }
+
+    function v4NextFromBlock(prevNext: bigint, maxBlock: bigint | undefined): bigint {
+      if (maxBlock === undefined) return prevNext;
+      const candidate = maxBlock + 1n;
+      return candidate > prevNext ? candidate : prevNext;
+    }
+
+    function v4OwnedIdsFromLatest(
+      latest: ReadonlyMap<string, { to: string; order: bigint }>,
+      walletAddress: Address,
+    ): bigint[] {
+      return [...latest.entries()]
+        .filter(([, v]) => v.to === walletAddress)
+        .map(([id]) => BigInt(id));
+    }
+
+    /** Merge transfer logs into last-transfer-wins ownership state; returns
+     *  the max blockNumber seen (the scan checkpoint candidate). */
+    function mergeV4TransferLogs(
+      latest: Map<string, { to: string; order: bigint }>,
+      logs: ReadonlyArray<V4TransferLogLike>,
+    ): bigint | undefined {
+      let maxBlock: bigint | undefined;
+      for (const log of logs) {
+        const id = log.args.id;
+        const to = log.args.to;
+        if (id === undefined || to === undefined) continue;
+        const blockNumber = log.blockNumber ?? 0n;
+        if (maxBlock === undefined || blockNumber > maxBlock) maxBlock = blockNumber;
+        const order = blockNumber * 1_000_000n + BigInt(log.logIndex ?? 0);
+        const prev = latest.get(id.toString());
+        if (prev === undefined || order > prev.order) {
+          latest.set(id.toString(), { to: getAddress(to), order });
+        }
+      }
+      return maxBlock;
+    }
 
     async function v4OwnedTokenIds(owner: Address): Promise<bigint[]> {
       const pm = v4PositionManager();
@@ -3766,48 +3835,58 @@ export const AdapterLive = Layer.effect(
       ) {
         return cached.ids;
       }
-      const toWallet = await publicClient
-        .getLogs({
-          address: V4_POSITION_MANAGER,
-          event: erc721TransferEvent,
-          args: { to: getAddress(owner) },
-          fromBlock: 0n,
-        })
-        .catch(() => []);
-      const fromWallet = await publicClient
-        .getLogs({
-          address: V4_POSITION_MANAGER,
-          event: erc721TransferEvent,
-          args: { from: getAddress(owner) },
-          fromBlock: 0n,
-        })
-        .catch(() => []);
+      // BR-10: resume from the previous scan's checkpoint instead of block
+      // 0, merging new logs into the cached ownership state. The two
+      // direction queries also run concurrently (were sequential).
+      const fromBlock = cached?.nextFromBlock ?? 0n;
+      const [toWallet, fromWallet] = await Promise.all([
+        publicClient
+          .getLogs({
+            address: V4_POSITION_MANAGER,
+            event: erc721TransferEvent,
+            args: { to: getAddress(owner) },
+            fromBlock,
+          })
+          .catch(() => null),
+        publicClient
+          .getLogs({
+            address: V4_POSITION_MANAGER,
+            event: erc721TransferEvent,
+            args: { from: getAddress(owner) },
+            fromBlock,
+          })
+          .catch(() => null),
+      ]);
+      // Partial scan: never advance the checkpoint or cache partial
+      // ownership over a known-good state; with no prior state, fall back
+      // to computing from whichever side answered (pre-checkpoint
+      // behavior) without storing a checkpoint, so the next call rescans
+      // from block 0 and self-heals.
+      const partialIds = v4PartialScanIds(cached, toWallet, fromWallet, owner);
+      if (partialIds !== null) return partialIds;
       // Last-transfer-wins per id (NOT a net to−from set): a position that
       // left the wallet and came back (or was self-transferred) has BOTH from
       // and to events — the set version drops it and the 15-min re-scan can
       // never recover it, leaving that position with no exit gate or fee
       // claim. Ownership = the LATEST transfer event's recipient. Logs are
       // ordered within a block, so (blockNumber, logIndex) is a total order.
-      const latest = new Map<string, { to: string; order: bigint }>();
-      for (const log of [...toWallet, ...fromWallet]) {
-        const id = log.args.id;
-        const to = log.args.to;
-        if (id === undefined || to === undefined) continue;
-        const order = (log.blockNumber ?? 0n) * 1_000_000n + BigInt(log.logIndex ?? 0);
-        const prev = latest.get(id.toString());
-        if (prev === undefined || order > prev.order) {
-          latest.set(id.toString(), { to: getAddress(to), order });
-        }
-      }
-      const walletAddress = getAddress(owner);
-      const owned = [...latest.entries()]
-        .filter(([, v]) => v.to === walletAddress)
-        .map(([id]) => BigInt(id));
-      v4OwnedIdsCache.set(owner.toLowerCase(), { ids: owned, balance, scannedAt: Date.now() });
+      const latest = new Map(cached?.latest);
+      const maxBlock = mergeV4TransferLogs(latest, [...(toWallet ?? []), ...(fromWallet ?? [])]);
+      const owned = v4OwnedIdsFromLatest(latest, getAddress(owner));
+      const completeScan = toWallet !== null && fromWallet !== null;
+      const scannedNext = v4NextFromBlock(cached?.nextFromBlock ?? 0n, maxBlock);
+      v4OwnedIdsCache.set(owner.toLowerCase(), {
+        ids: owned,
+        balance,
+        scannedAt: Date.now(),
+        nextFromBlock: completeScan ? scannedNext : undefined,
+        latest,
+      });
       logger.info("v4 position enumeration complete", {
         owner: owner.slice(0, 10),
         owned: owned.length,
         balance,
+        fromBlock: fromBlock.toString(),
       });
       return owned;
     }
