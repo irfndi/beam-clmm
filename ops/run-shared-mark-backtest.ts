@@ -18,7 +18,7 @@ import {
   reconstructedDrawdown24h,
 } from "./mark-backtest-math.js";
 
-const MEASURED_SOURCES = new Set(["datapi", "krystal", "geckoterminal"]);
+const MEASURED_SOURCES = new Set(["datapi", "krystal", "defillama", "geckoterminal"]);
 const DAY_MS = 24 * 3_600_000;
 const HALF_WIDTH_TICKS = 4_600;
 const MIN_TVL_USD = 1_000;

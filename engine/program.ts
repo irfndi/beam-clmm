@@ -189,6 +189,7 @@ import type {
   TokenCandidateRecord,
   MemoryEntry,
 } from "./types.js";
+import { isFeeMeasuredStatsSource } from "./types.js";
 
 import type {
   AgentPositionState,
@@ -3854,7 +3855,7 @@ function shouldAccruePaperFees(
 ): boolean {
   if (!paperTrading) return false;
   if (positionPubKey != null) return false;
-  return statsSource === "datapi" || statsSource === "krystal" || statsSource === "defillama";
+  return isFeeMeasuredStatsSource(statsSource);
 }
 /** Challenge-mode volatility signals: range override, trailing yield, rotation. */
 type ChallengePoolSignals = {
