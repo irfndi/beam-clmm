@@ -12,13 +12,11 @@ export type TokenCandidateState =
 
 export type ExecutionOperationType = "entry" | "exit" | "rollback" | "settlement";
 
-export type ExecutionOperationStatus =
-  | "planned"
-  | "prepared"
-  | "submitted"
-  | "confirmed"
-  | "retryable"
-  | "failed";
+/** Only these are ever written (program.ts execution paths). The former
+ *  `prepared`/`submitted`/`retryable` members were never produced — removed
+ *  from the type in #19; the DB CHECK still accepts them for compatibility
+ *  and the parser maps any legacy row to `planned`. */
+export type ExecutionOperationStatus = "planned" | "confirmed" | "failed";
 
 export type SettlementJobStatus =
   | "pending"

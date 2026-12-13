@@ -289,7 +289,7 @@ describe("DbService autonomous token records", () => {
       poolAddress: candidate.poolAddress,
       tokenMint: candidate.tokenMint,
       operationType: "entry",
-      status: "prepared",
+      status: "planned",
       amountAtomic: "2500000",
       txSignature: null,
       error: null,

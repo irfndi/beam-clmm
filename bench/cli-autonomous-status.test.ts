@@ -90,7 +90,7 @@ async function seedAutonomousState(
         poolAddress: "pool-1",
         tokenMint: "mint-1",
         operationType: "entry",
-        status: "prepared",
+        status: "planned",
         amountAtomic: "100",
         txSignature: null,
         error: null,
@@ -237,7 +237,7 @@ describe("autonomous CLI operator surface", () => {
         walletAddress: wallet,
         agentInstanceId,
         candidates: [{ id: "candidate-1", state: "eligible" }],
-        operations: [{ id: "operation-1", status: "prepared" }],
+        operations: [{ id: "operation-1", status: "planned" }],
         settlements: [
           { id: "settlement-1", status: "retryable" },
           {
