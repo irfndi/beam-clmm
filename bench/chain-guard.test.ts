@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REGISTRY_URL = pathToFileURL(path.join(REPO_ROOT, "engine/chain-registry.ts")).href;
 
-function importRegistry(beamChain: string): { exitCode: number; stderr: string } {
+function importRegistry(beamChain: string) {
   const proc = Bun.spawnSync(["bun", "-e", `import "${REGISTRY_URL}"; console.log("ok");`], {
     cwd: REPO_ROOT,
     env: { ...process.env, BEAM_CHAIN: beamChain },
