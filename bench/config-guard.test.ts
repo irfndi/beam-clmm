@@ -68,3 +68,31 @@ describe("vitest.config.ts guard", () => {
     expect(commentBlock).toMatch(/REVIEW DATE: 2026-08-10/);
   });
 });
+
+// Merged from vitest-config-guard.test.ts (duplicate regex-over-source file,
+// deleted in the test purge): the wiring checks that exist nowhere else.
+describe("test/typecheck coupling", () => {
+  // SAFETY: package.json is repository-controlled and its scripts map is validated by these tests.
+  const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+
+  it("runs tsc --noEmit before tests (pretest) so test can never pass on broken types", () => {
+    expect(pkg.scripts.pretest).toMatch(/tsc --noEmit/);
+  });
+
+  it("keeps tsc --noEmit in the lint pipeline (scripts/lint.sh)", () => {
+    const lintSh = readFileSync(path.join(REPO_ROOT, "scripts", "lint.sh"), "utf8");
+    expect(pkg.scripts.lint).toContain("scripts/lint.sh");
+    expect(lintSh).toContain("tsc --noEmit");
+  });
+
+  it("lint typechecks the release scripts (scripts/** in the tsc include)", () => {
+    // tsconfig.json carries JSON comments, so scan the raw text instead of JSON.parse.
+    const tsconfigSrc = readFileSync(path.join(REPO_ROOT, "tsconfig.json"), "utf8");
+    const includeMatch = tsconfigSrc.match(/"include"\s*:\s*\[([^\]]*)\]/);
+    const includeList = includeMatch?.[1];
+    expect(includeList).toBeDefined();
+    expect(includeList).toContain('"scripts/**/*"');
+  });
+});

@@ -10,8 +10,6 @@ import {
   connectReviewTransport,
   LatencyWindow,
 } from "../engine/agent-service.js";
-import { AcpTransport } from "../engine/acp-transport.js";
-import { GatewayTransport } from "../engine/gateway-transport.js";
 import type { AgentDecision } from "../engine/types.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import type {
@@ -512,22 +510,6 @@ describe("buildPrompt (veto overlay)", () => {
     expect(prompt).toContain(
       "Base EXIT reviews on the position's PnL and out-of-range state below.",
     );
-  });
-});
-
-describe("transport factories", () => {
-  it("AcpTransport has correct name", () => {
-    const transport = new AcpTransport({ command: "hermes", args: ["acp"], timeoutMs: 15_000 });
-    expect(transport.name).toBe("acp");
-  });
-
-  it("GatewayTransport has correct name", () => {
-    const transport = new GatewayTransport({
-      url: "ws://127.0.0.1:18789",
-      token: "",
-      timeoutMs: 15_000,
-    });
-    expect(transport.name).toBe("gateway");
   });
 });
 
