@@ -1,5 +1,5 @@
 import { createLogger } from "./logger.js";
-import { DEFAULT_GECKO_SLUG } from "./chain-registry.js";
+import { GECKO_NETWORK_SLUG } from "./chain-registry.js";
 
 /**
  * GeckoTerminal OHLCV fetcher for fallen-angel mode (Wave 19).
@@ -287,7 +287,7 @@ function resolveGeckoEffectiveBase(baseUrl: string | undefined): string {
 }
 
 function buildGeckoUrl(effectiveBase: string, poolAddress: string, limit: number): string {
-  const slug = process.env.GECKO_NETWORK_SLUG ?? DEFAULT_GECKO_SLUG;
+  const slug = process.env.GECKO_NETWORK_SLUG ?? GECKO_NETWORK_SLUG;
   return `${effectiveBase}/networks/${slug}/pools/${poolAddress}/ohlcv/day?limit=${limit}`;
 }
 

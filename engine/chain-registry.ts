@@ -1,6 +1,6 @@
 // ─── Chain registry: multi-chain support ─────────────────────────────────────
 // ROBINHOOD was the only supported chain, hardwired through adapter-service.ts
-// (CHAIN_ID/DEFAULT_RPC/addresses) and run-engine.ts (chain-verify). This
+// (ACTIVE_CHAIN_ID/DEFAULT_RPC/addresses) and run-engine.ts (chain-verify). This
 // registry makes a chain a RUNTIME selection driven by BEAM_CHAIN (env), so
 // the same engine can scan/manage Base, Robinhood, or any registered EVM chain
 // with its own verified Uniswap v3/v4 deployment addresses. Paper trading is
@@ -136,8 +136,6 @@ function requireChain(key: string): ChainDeployment {
 const DEPLOYMENT: ChainDeployment = requireChain(ACTIVE_CHAIN_KEY);
 
 /** Chain-agnostic exports that the engine consumed as hardwired constants. */
-export const CHAIN_ID = DEPLOYMENT.chainId;
-/** Alias for Krystal/API consumers that key by chain id. */
 export const ACTIVE_CHAIN_ID = DEPLOYMENT.chainId;
 export const DEFAULT_RPC = DEPLOYMENT.defaultRpc;
 export const BEAM_CHAIN_NAME = DEPLOYMENT.name;
@@ -152,9 +150,8 @@ export const V3_SWAP_ROUTER_02 = DEPLOYMENT.v3SwapRouter02;
 export const V3_SWAP_ROUTER_ENCODING = DEPLOYMENT.v3SwapRouterEncoding;
 export const WETH9 = DEPLOYMENT.weth9;
 export const DEFAULT_STABLECOIN_MINT = DEPLOYMENT.defaultStablecoinMint;
-export const GECKO_NETWORK_SLUG = DEPLOYMENT.geckoNetworkSlug;
 /** GeckoTerminal network slug for the active chain (env-overridable at call sites). */
-export const DEFAULT_GECKO_SLUG = DEPLOYMENT.geckoNetworkSlug;
+export const GECKO_NETWORK_SLUG = DEPLOYMENT.geckoNetworkSlug;
 export const LIVE_ENTRY_V4_ENABLED_CHAIN = DEPLOYMENT.liveEntryV4Enabled;
 
 export const ACTIVE_CHAIN = {
@@ -163,8 +160,6 @@ export const ACTIVE_CHAIN = {
   nativeCurrency: DEPLOYMENT.nativeCurrency,
   rpcUrls: { default: { http: [DEFAULT_RPC] } },
 } as const;
-/** Legacy alias — prefer ACTIVE_CHAIN (this is the active chain, not always Robinhood). */
-export const ROBINHOOD_CHAIN = ACTIVE_CHAIN;
 
 /** List every registered chain (for setup/CLI surfaces). */
 export function listChains(): ReadonlyArray<{

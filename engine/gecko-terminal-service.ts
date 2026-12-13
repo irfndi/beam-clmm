@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { GeckoTerminalService } from "./services.js";
 import type { PoolState } from "./types.js";
-import { DEFAULT_GECKO_SLUG } from "./chain-registry.js";
+import { GECKO_NETWORK_SLUG } from "./chain-registry.js";
 
 /**
  * GeckoTerminal secondary pool-stats source. Sits between the Meteora Data API
@@ -46,7 +46,7 @@ const logger = createLogger("gecko-terminal");
 const DEFAULT_BASE_URL = "https://api.geckoterminal.com/api/v2";
 // The ACTIVE chain's GeckoTerminal network slug (from chain-registry: base,
 // robinhood, ...). Env GECKO_NETWORK_SLUG overrides.
-const GECKO_NETWORK_SLUG = process.env.GECKO_NETWORK_SLUG ?? DEFAULT_GECKO_SLUG;
+const ACTIVE_GECKO_NETWORK_SLUG = process.env.GECKO_NETWORK_SLUG ?? GECKO_NETWORK_SLUG;
 const REQUEST_TIMEOUT_MS = 10_000;
 
 // ─── Request pacing (30 req/min keyless endpoint) ────────────────────────────
@@ -350,7 +350,7 @@ export async function getGeckoPoolStats(
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const url = `${resolveBaseUrl(options.baseUrl)}/networks/${GECKO_NETWORK_SLUG}/pools/${poolAddress}`;
+  const url = `${resolveBaseUrl(options.baseUrl)}/networks/${ACTIVE_GECKO_NETWORK_SLUG}/pools/${poolAddress}`;
 
   await reserveRequestSlot();
 
@@ -526,7 +526,7 @@ async function fetchBatchChunk(
   chunk: ReadonlyArray<string>,
   deps: BatchDeps,
 ): Promise<"ok" | "failed" | "rate_limited"> {
-  const url = `${deps.base}/networks/${GECKO_NETWORK_SLUG}/pools/multi/${chunk.join(",")}`;
+  const url = `${deps.base}/networks/${ACTIVE_GECKO_NETWORK_SLUG}/pools/multi/${chunk.join(",")}`;
   await reserveRequestSlot();
   try {
     const res = await deps.fetchImpl(url, { signal: AbortSignal.timeout(deps.timeoutMs) });

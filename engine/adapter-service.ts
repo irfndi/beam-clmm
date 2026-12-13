@@ -261,11 +261,11 @@ interface AmountsInRange {
 // chain-registry.ts. Robinhood is no longer the default — Base is. Paper
 // trading works on any registered chain; live trading needs a funded key on
 // the selected chain. The values are both imported (for local use) and
-// re-exported (so downstream imports of CHAIN_ID etc. keep resolving).
+// re-exported (so downstream imports of ACTIVE_CHAIN_ID etc. keep resolving).
 import {
-  CHAIN_ID,
+  ACTIVE_CHAIN_ID,
+  ACTIVE_CHAIN,
   DEFAULT_RPC,
-  ROBINHOOD_CHAIN,
   V3_FACTORY,
   V3_NPM,
   V3_TICK_LENS,
@@ -278,9 +278,9 @@ import {
   WETH9,
 } from "./chain-registry.js";
 export {
-  CHAIN_ID,
+  ACTIVE_CHAIN_ID,
+  ACTIVE_CHAIN,
   DEFAULT_RPC,
-  ROBINHOOD_CHAIN,
   V3_FACTORY,
   V3_NPM,
   V3_TICK_LENS,
@@ -755,7 +755,7 @@ function sdkPercent(bps: number): Percent {
 }
 
 function v3Token(addr: Address, decimals: number): Token {
-  return new Token(CHAIN_ID, getAddress(addr), decimals);
+  return new Token(ACTIVE_CHAIN_ID, getAddress(addr), decimals);
 }
 
 /**
@@ -1191,8 +1191,8 @@ export function buildUniversalRouterV4SwapCalldata(args: UniversalRouterV4SwapCa
 function v4Currency(key: V4PoolKey, decimals: number, isCurrency0: boolean) {
   const address = (isCurrency0 ? key.currency0 : key.currency1).toLowerCase();
   return address === "0x0000000000000000000000000000000000000000"
-    ? Ether.onChain(CHAIN_ID)
-    : new Token(CHAIN_ID, getAddress(address), decimals);
+    ? Ether.onChain(ACTIVE_CHAIN_ID)
+    : new Token(ACTIVE_CHAIN_ID, getAddress(address), decimals);
 }
 
 export interface V4MintCalldataArgs {
@@ -1286,7 +1286,7 @@ export function buildV4MintCalldata(args: V4MintCalldataArgs): V4MintCalldataRes
     // NATIVE_NOT_SET invariant, clean + gas-free) — a c1.isNative branch
     // would build a leg-swapped mint with msg.value from the token leg and
     // burn gas on-chain. Reverted from an earlier || fix on that evidence.
-    ...(c0.isNative ? { useNative: Ether.onChain(CHAIN_ID) } : {}),
+    ...(c0.isNative ? { useNative: Ether.onChain(ACTIVE_CHAIN_ID) } : {}),
   });
   return {
     calldata: sdkHex(calldata),
@@ -1605,7 +1605,7 @@ export const AdapterLive = Layer.effect(
     const walletClient = account
       ? createWalletClient({
           account,
-          chain: ROBINHOOD_CHAIN,
+          chain: ACTIVE_CHAIN,
           transport: http(rpcUrl, { timeout: 45_000 }),
         })
       : null;
