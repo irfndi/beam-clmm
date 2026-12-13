@@ -44,8 +44,16 @@ import { ACTIVE_CHAIN_ID } from "./chain-registry.js";
 const logger = createLogger("defillama");
 
 const DEFAULT_ENDPOINT = "https://yields.llama.fi/pools";
-const UNIVERSE_TTL_MS = 10 * 60 * 1_000;
+// 60m (BR): the payload is ~2.2MB gz and every stat it carries is a 24h
+// trailing aggregate, so hourly refresh loses nothing the gates use and
+// cuts wire bytes ~6x vs the old 10m TTL. DEFILLAMA_TTL_MS overrides.
+const FAILURE_BACKOFF_MS = 5 * 60 * 1_000;
 const REQUEST_TIMEOUT_MS = 20_000;
+
+function universeTtlMs(): number {
+  const override = Number(process.env.DEFILLAMA_TTL_MS);
+  return Number.isFinite(override) && override > 0 ? override : 60 * 60 * 1_000;
+}
 
 /** DefiLlama chain label for the active chain, or null when uncovered. */
 function chainLabel(chainId: number): string | null {
@@ -81,9 +89,13 @@ interface UniverseCache {
 }
 
 let universeCache: UniverseCache | null = null;
+/** After a failed fetch, skip refetching until this instant (BR): previously
+ *  every pool in every cycle retried a failing 2.2MB download. */
+let retryAfterAt = 0;
 
 export function clearDefiLlamaCache(): void {
   universeCache = null;
+  retryAfterAt = 0;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -179,8 +191,11 @@ async function fetchUniverse(
   options: DefiLlamaFetchOptions,
 ): Promise<ReadonlyMap<string, ReadonlyArray<UniverseRow>>> {
   const now = Date.now();
-  if (universeCache !== null && now - universeCache.fetchedAt < UNIVERSE_TTL_MS) {
+  if (universeCache !== null && now - universeCache.fetchedAt < universeTtlMs()) {
     return universeCache.byKey;
+  }
+  if (now < retryAfterAt) {
+    return universeCache?.byKey ?? new Map();
   }
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = (options.endpoint ?? process.env.DEFILLAMA_ENDPOINT ?? DEFAULT_ENDPOINT).trim();
@@ -188,16 +203,19 @@ async function fetchUniverse(
     const response = await fetchImpl(endpoint, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!response.ok) {
       logger.warn("DefiLlama yields fetch rejected", { status: response.status });
+      retryAfterAt = Date.now() + FAILURE_BACKOFF_MS;
       return universeCache?.byKey ?? new Map();
     }
     const byKey = buildUniverse(await response.json(), chain);
     universeCache = { fetchedAt: Date.now(), byKey };
+    retryAfterAt = 0;
     logger.info("DefiLlama universe refreshed", { pools: byKey.size, chain });
     return byKey;
   } catch (err) {
     logger.warn("DefiLlama yields fetch failed", {
       error: err instanceof Error ? err.message : String(err),
     });
+    retryAfterAt = Date.now() + FAILURE_BACKOFF_MS;
     return universeCache?.byKey ?? new Map();
   }
 }
