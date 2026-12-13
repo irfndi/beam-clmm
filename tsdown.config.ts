@@ -15,8 +15,6 @@ export default defineConfig({
       "sqlite-vec",
       "effect",
       "commander",
-      "chalk",
-      "dotenv",
       "@clack/prompts",
       "semver",
       "viem",
@@ -44,8 +42,7 @@ export default defineConfig({
   // tarball) and by tsdown.cli.config.ts for the CLI bundle — it is not a
   // standalone artifact. Release bundles ship without node_modules and bare
   // imports resolve from bun's global cache — which broke v0.1.9 (issue
-  // #179). Bundle every runtime dependency; @xenova/transformers stays
-  // external (optional ONNX backend, import failure falls back to hash
-  // vectors). viem and the @uniswap SDKs are the core EVM runtime and must
+  // #179). Bundle every runtime dependency. viem and the @uniswap SDKs are
+  // the core EVM runtime and must
   // be bundled for the same reason.
 });

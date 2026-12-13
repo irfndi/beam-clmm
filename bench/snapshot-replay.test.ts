@@ -210,29 +210,12 @@ function replaySnapshots(snaps: ReadonlyArray<PoolSnapshot>, cfg: ReplayConfig):
   let wins = 0;
   let totalFees = 0;
   let totalIl = 0;
-  let previousTvl = snaps[0]?.tvlUsd ?? 0;
   let lower = (snaps[0]?.activeBinId ?? 0) - cfg.halfWidth;
   let upper = (snaps[0]?.activeBinId ?? 0) + cfg.halfWidth;
   let lastRebalance = -cfg.minHoldTicks;
 
   for (let i = 0; i < snaps.length; i++) {
     const s = snaps[i]!;
-    const pool: PoolState = {
-      address: s.poolAddress,
-      tokenX: "",
-      tokenY: "",
-      tokenXSymbol: s.tokenXSymbol,
-      tokenYSymbol: s.tokenYSymbol,
-      tvlUsd: s.tvlUsd,
-      volume24hUsd: s.volume24hUsd,
-      fees24hUsd: s.fees24hUsd,
-      apr: s.apr,
-      activeBinId: s.activeBinId,
-      binStep: s.binStep,
-      currentPrice: s.currentPrice,
-      timestamp: s.timestamp,
-    };
-    const metrics = DLMMStrategy.computeMetrics(pool, s.binArray, previousTvl);
     const inRange = s.activeBinId >= lower && s.activeBinId <= upper;
     const feesThisTick = inRange ? s.fees24hUsd / (24 * 6) : 0;
     totalFees += feesThisTick;
@@ -260,8 +243,6 @@ function replaySnapshots(snaps: ReadonlyArray<PoolSnapshot>, cfg: ReplayConfig):
         wins += expected > cost ? 1 : 0;
       }
     }
-    previousTvl = s.tvlUsd;
-    void metrics;
   }
 
   return {
