@@ -115,7 +115,6 @@ import {
   HttpStatusServerService,
   GeckoTerminalService,
   KrystalService,
-  PythPriceService,
   AlertService,
   CopySignalService,
   type AdapterApi,
@@ -137,7 +136,6 @@ import {
   enrichPoolFromKrystal,
   krystalStatsToDiscoveredPool,
 } from "./krystal-service.js";
-import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
   detectDepegAndLiquidityDrain,
@@ -1175,7 +1173,6 @@ type AllServices =
   | HttpStatusServerService
   | GeckoTerminalService
   | KrystalService
-  | PythPriceService
   | AlertService
   | CopySignalService;
 
@@ -1255,10 +1252,6 @@ export function buildLayer(
   const adapter = Layer.provide(AdapterLive, configLayer);
   const memory = Layer.provide(MemoryLive, dbLayer);
   const audit = Layer.provide(AuditLive, dbLayer);
-  // Available-but-unconsumed: PythPriceLive exposes USD prices through the
-  // PythPriceService Tag; no decision/risk code reads it yet (follow-up).
-  const pythPrice = Layer.provide(PythPriceLive, configLayer);
-
   const screenerDeps = Layer.merge(adapter, StrategyLive);
   const screener = Layer.provide(
     ScreenerLive({
@@ -1300,7 +1293,6 @@ export function buildLayer(
   const merged11a = Layer.merge(merged11, revenueConfig);
   const merged11b = Layer.merge(merged11a, KrystalLive);
   const merged11c = Layer.merge(merged11b, GeckoTerminalLive);
-  const merged11d = Layer.merge(merged11c, pythPrice);
 
   const agentLayer = buildAgentLayer(cfg);
   const agentStateLayer = AgentStateMutable({
@@ -1309,7 +1301,7 @@ export function buildLayer(
   const mcpLayer = buildMcpLayer(cfg, agentStateLayer);
   const httpLayer = buildHttpLayer(cfg, agentStateLayer);
 
-  const merged12 = Layer.merge(merged11d, agentLayer);
+  const merged12 = Layer.merge(merged11c, agentLayer);
   const merged13 = Layer.merge(merged12, agentStateLayer);
   const merged14 = Layer.merge(merged13, mcpLayer);
   const merged15 = Layer.merge(merged14, httpLayer);
