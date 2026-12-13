@@ -1,5 +1,5 @@
 # ── Stage 1: Build ─────────────────────────────────────────────────────────
-FROM oven/bun:1.4.4-slim AS builder
+FROM oven/bun:1.4.5-slim AS builder
 
 WORKDIR /app
 
@@ -15,12 +15,16 @@ COPY tsconfig.json tsdown.config.ts ./
 COPY engine ./engine
 COPY cli ./cli
 COPY ops ./ops
-COPY types ./types
 
 RUN bun run build
 
+# Prune devDependencies (vitest/tsdown/typescript/oxlint) before the runtime
+# stage copies node_modules — the bundle is self-contained except for
+# production externals (sqlite-vec native loader path).
+RUN bun install --production --ignore-scripts
+
 # ── Stage 2: Runtime ───────────────────────────────────────────────────────
-FROM oven/bun:1.4.4-slim AS runtime
+FROM oven/bun:1.4.5-slim AS runtime
 
 WORKDIR /app
 
