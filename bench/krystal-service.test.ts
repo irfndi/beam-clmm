@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { enrichPoolFromKrystal, type KrystalPoolStats } from "../engine/krystal-service.js";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  clearKrystalCache,
+  enrichPoolFromKrystal,
+  fetchKrystalUniverse,
+  type KrystalPoolStats,
+} from "../engine/krystal-service.js";
 import type { PoolState } from "../engine/types.js";
 
 const pool: PoolState = {
@@ -34,6 +39,23 @@ const stats: KrystalPoolStats = {
   token0Address: "0xbbb",
   token1Address: "0xaaa",
 };
+
+describe("Krystal universe fetch backoff (BR)", () => {
+  beforeEach(() => clearKrystalCache());
+
+  it("does not retry a failed fetch on the next call", async () => {
+    let calls = 0;
+    const failing = {
+      fetchImpl: async () => {
+        calls++;
+        return new Response("Just a moment...", { status: 403 });
+      },
+    };
+    expect((await fetchKrystalUniverse(failing)).size).toBe(0);
+    expect((await fetchKrystalUniverse(failing)).size).toBe(0);
+    expect(calls).toBe(1);
+  });
+});
 
 describe("Krystal pool enrichment", () => {
   it("maps Krystal leg symbols to the adapter token order", () => {
