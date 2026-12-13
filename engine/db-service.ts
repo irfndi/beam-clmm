@@ -1598,12 +1598,16 @@ function parseExecutionOperationType(value: SqlRawCell): ExecutionOperationType 
 function parseExecutionOperationStatus(value: SqlRawCell): ExecutionOperationStatus {
   switch (value) {
     case "planned":
-    case "prepared":
-    case "submitted":
     case "confirmed":
-    case "retryable":
     case "failed":
       return value;
+    // Legacy members of the pre-#19 union (never written by this codebase;
+    // DB CHECK still permits them). Map pre-confirmation states to planned
+    // rather than failing the read of a possibly hand-seeded row.
+    case "prepared":
+    case "submitted":
+    case "retryable":
+      return "planned";
     default:
       throw new PersistenceContractError({
         entity: "execution_operation",

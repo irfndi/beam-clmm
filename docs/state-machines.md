@@ -168,7 +168,7 @@ the failure mode the `terminal`-blocks-finalization rule exists to prevent.
 `engine/types.ts` (`ExecutionOperationStatus`), writers all in `engine/program.ts`,
 persistence `engine/db-service.ts:1366`.
 
-States: `planned` · `prepared` · `submitted` · `confirmed` · `retryable` · `failed`
+States: `planned` · `confirmed` · `failed` (the former `prepared`/`submitted`/`retryable` members were never written and were removed from the type in #19; the DB CHECK still accepts them and the parser maps legacy rows to `planned`)
 
 **Transition table**
 
@@ -186,13 +186,14 @@ States: `planned` · `prepared` · `submitted` · `confirmed` · `retryable` · 
 |---|---|---|
 | O1 | `confirmed` ⇒ `txSignature` non-empty | ⚠️ `syncExitOperationState` writes `""` for a mined-but-unprobed exit (`:2395`) |
 | O2 | `failed` ⇒ no transaction landed | ⚠️ crash-recovery writes `failed` for an operation that may have broadcast |
-| O3 | Every state in the union is reachable | 🚫 `prepared`, `submitted`, `retryable` are never written |
+| O3 | Every state in the union is reachable | ✅ after #19 narrowing (`prepared`/`submitted`/`retryable` removed from the type) |
 
 **Findings**
 
-- 🚫 **Dead states (INSPECTION).** `grep 'status: "'` across `engine/` shows only
-  `planned`, `confirmed`, `failed` are ever written. The DB `CHECK` constraint
-  (`db.ts:850`) and the TypeScript union advertise three states no code produces.
+- ✅ **Dead states removed (#19).** `grep 'status: "'` across `engine/` shows only
+  `planned`, `confirmed`, `failed` are ever written, so the TypeScript union was
+  narrowed to those three. The DB `CHECK` constraint (`db.ts:850`) still accepts
+  the legacy values and `parseExecutionOperationStatus` maps them to `planned`.
 - ⚠️ **A confirmed EXIT can be recorded as `failed`** (INSPECTION). The row is
   written `planned` before the broadcast (`:2223`). If the process dies between
   the broadcast and the status update, `recoverStaleExecutionOperations`
@@ -459,7 +460,6 @@ States: `pending` · `approved` · `rejected` · `executed`
 | **Challenge loss cooldown** | none / barred | `metadata.challenge_loss_cooldowns` | Pruned to the future at write time (`:11497`). |
 | **Pool first-seen** | unset / set | `metadata.challenge_pool_first_seen` | Persisted so a restart does not re-arm the 6 h age gate (`:7100-7112`). |
 | **Rotation confirmations** | counter 0..required | `rotation_state` (`db.ts:1008`) | `observeRotationPair` caps at `max(required,1)`, resets to 0 on a not-superior observation (`rotation-controller.ts:120-131`); persisted at cycle end only when dirty (`program.ts:6540`, `:11660`). A crash between the observation and the persist loses one confirmation — safe direction. |
-| **TP ladder / fallen angel** | `none` / `tp` / `invalidation` | `positions.tp_ladder_json`, `invalidation_stop_price` | `evaluateTpLadder` checks invalidation first, then the lowest reached rung (`tp-ladder.ts:120-140`). The scale-out is a full close-and-reopen; the reached-rung index is **not persisted**, so a rung re-fires every cycle until the position is closed and reopened smaller (`program.ts:9374-9392`). Documented, not fixed: the adapter has no partial-withdraw path (locked decision, `tp-ladder.ts:23-30`). |
 
 ---
 
@@ -473,14 +473,14 @@ States: `pending` · `approved` · `rejected` · `executed`
 | 4.1 | `entered` candidate absorbing after an external close | inspection | pool never re-enters | [#17](https://github.com/irfndi/beam-clmm/issues/17) | fixed §8.4 |
 | 1.4 | A `terminal` sibling blocks group finalization forever | confirmed | PnL reported as 0 | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 5.1 | `settlement_overdue` latches while transient retries continue | confirmed | halt | [#18](https://github.com/irfndi/beam-clmm/issues/18) | documented |
-| 5.2 | `settlement_persistence_failed` has no resolver | inspection | halt until `beam resume` | [#18](https://github.com/irfndi/beam-clmm/issues/18) | documented |
+| 5.2 | `settlement_persistence_failed` has no resolver | inspection | halt until `beam resume` | [#18](https://github.com/irfndi/beam-clmm/issues/18) | fixed §8.5 |
 | 5.3 | One pause row, five reasons; last writer wins | inspection | reason loss | [#18](https://github.com/irfndi/beam-clmm/issues/18) | documented |
-| 2 | `prepared`/`submitted`/`retryable` execution-op states unreachable | inspection | misleading schema | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
+| 2 | `prepared`/`submitted`/`retryable` execution-op states unreachable | inspection | misleading schema | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.6 |
 | 2 | A landed EXIT can be ledgered `failed` by crash recovery | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 2 | `confirmed` exit with `txSignature: ""` | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 4.3 | `rejected` candidate unreachable (safety hardcoded `safe`) | inspection | dead state | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 6 | Approval can expire before use; `executed` never written | inspection | delayed action | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
-| 7 | TP rung re-fires until close-and-reopen | inspection | extra churn | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
+| 7 | TP rung re-fires until close-and-reopen | inspection | extra churn | [#19](https://github.com/irfndi/beam-clmm/issues/19) | feature deleted (2026-12 fallen-angel removal) |
 
 ---
 
@@ -522,3 +522,18 @@ The event choice is a pure helper, `positionGoneEvent`
 Tests: `bench/state-machine-candidate.test.ts` — "an entered candidate with no
 open position enters cooldown", "positionGoneEvent is null for every
 non-entered state", "a scan alone leaves an entered candidate entered".
+
+### 8.5 `settlement_persistence_failed` auto-resolves when writes recover
+The pause (armed when a settlement-job DB write fails at exit recording) had
+no resolver. `resolvePersistenceFailedPause` (`engine/autonomous-runtime.ts`)
+attempts the resolution write each cycle: if it persists, storage is writable
+again and the pause clears; if it fails, the pause stays armed. The failed
+write left no row to re-evaluate, so the resolution write itself is the probe.
+Test: `bench/program-autonomous-token.test.ts` — "auto-resolves a
+settlement_persistence_failed pause once writes succeed again (issue #18)".
+
+### 8.6 Execution-operation states narrowed to the written set
+`ExecutionOperationStatus` is now `planned | confirmed | failed` — the only
+values any writer produces. `prepared`/`submitted`/`retryable` were removed
+(#19); the DB CHECK still accepts them and `parseExecutionOperationStatus`
+maps legacy rows to `planned` instead of failing the read.
