@@ -10,9 +10,9 @@ type CountRow = { readonly count: number };
 
 function indexNames(db: Database): ReadonlySet<string> {
   // SAFETY: sqlite_master `name` is TEXT for every index row.
-  const rows = db
-    .query("SELECT name FROM sqlite_master WHERE type = 'index'")
-    .all() as Array<{ readonly name: string }>;
+  const rows = db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
+    readonly name: string;
+  }>;
   return new Set(rows.map((r) => r.name));
 }
 

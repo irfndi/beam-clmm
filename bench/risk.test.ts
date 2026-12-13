@@ -258,5 +258,4 @@ describe("RiskEngine", () => {
       expect(result.approved).toBe(true);
     });
   });
-
 });

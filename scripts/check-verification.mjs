@@ -20,10 +20,9 @@ const expectations = JSON.parse(
 const everystate = `everystate@${expectations.everystate}`;
 
 function runChecker(spec, cfg) {
-  const proc = Bun.spawnSync(
-    ["bunx", everystate, "-json", "-deadlock", "-config", cfg, spec],
-    { cwd: repoRoot },
-  );
+  const proc = Bun.spawnSync(["bunx", everystate, "-json", "-deadlock", "-config", cfg, spec], {
+    cwd: repoRoot,
+  });
   const stdout = new TextDecoder().decode(proc.stdout);
   const start = stdout.indexOf("{");
   if (start === -1) {
@@ -38,7 +37,9 @@ const markers = specLines
   .filter((marker) => marker !== undefined);
 const expectedMarkers = Object.keys(expectations.mutants);
 const byName = (a, b) => a.localeCompare(b);
-if (JSON.stringify([...markers].sort(byName)) !== JSON.stringify([...expectedMarkers].sort(byName))) {
+if (
+  JSON.stringify([...markers].sort(byName)) !== JSON.stringify([...expectedMarkers].sort(byName))
+) {
   console.error(
     `GATE markers in spec (${markers.join(",")}) != expectations.json (${expectedMarkers.join(",")})`,
   );

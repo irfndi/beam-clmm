@@ -121,4 +121,3 @@ export function decide(input: DecideInput): EngineDecision {
     horizonDays: policy.entry.horizonDays,
   };
 }
-

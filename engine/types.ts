@@ -502,4 +502,3 @@ export interface PoolCooldown {
   readonly reason: string;
   readonly consecutiveOorExits: number;
 }
-

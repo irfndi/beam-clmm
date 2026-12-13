@@ -46,7 +46,13 @@ describe("candidate state machine: entered is not absorbing", () => {
   it("positionGoneEvent is null for every non-entered state", () => {
     // Guards the fix's precision: a healthy observing candidate must not be
     // pushed into cooldown by an unrelated pool's missing position.
-    for (const state of ["discovered", "observing", "eligible", "cooling_down", "rejected"] as const) {
+    for (const state of [
+      "discovered",
+      "observing",
+      "eligible",
+      "cooling_down",
+      "rejected",
+    ] as const) {
       expect(positionGoneEvent(candidate({ state }), 10_000, 60_000)).toBeNull();
     }
   });

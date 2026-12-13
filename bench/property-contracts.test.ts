@@ -4,10 +4,7 @@
 // suites (risk.test, entry-gates.test) whose boundaries these generalize.
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import {
-  evaluatePaperValidation,
-  evaluatePerPoolAllocation,
-} from "../engine/risk-service.js";
+import { evaluatePaperValidation, evaluatePerPoolAllocation } from "../engine/risk-service.js";
 import { evaluateEntryGates, type EntryGateInput } from "../engine/entry-gates.js";
 import { safetyPauseBlockReason } from "../engine/autonomous-runtime.js";
 import { floorRangeToMinPct } from "../engine/range-floor.js";
@@ -138,11 +135,7 @@ describe("property: evaluatePaperValidation", () => {
         if (!shouldApprove) {
           expect(result.warning).toBeUndefined();
         }
-        if (
-          result.approved &&
-          !input.paperTrading &&
-          input.paperDaysAccumulated < input.minDays
-        ) {
+        if (result.approved && !input.paperTrading && input.paperDaysAccumulated < input.minDays) {
           // Approved despite insufficient days only via the warn-only path.
           expect(input.enforce).toBe(false);
           expect(result.warning).toBeDefined();

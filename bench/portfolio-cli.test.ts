@@ -323,7 +323,6 @@ describe("Wave 4 — PnL accounting fields", () => {
     // Legacy PnL model still works.
     expect(p.unrealizedPnlUsd).toBeCloseTo(200, 6);
   });
-
 });
 
 describe("portfolio — DB integration", () => {
