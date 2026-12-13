@@ -193,6 +193,14 @@ interface UniverseCache {
 }
 
 let universeCache: UniverseCache | null = null;
+/** After a failed fetch, skip refetching until this instant (BR): previously
+ *  every pool in every cycle retried a 403ing endpoint immediately. */
+let retryAfterAt = 0;
+
+export function clearKrystalCache(): void {
+  universeCache = null;
+  retryAfterAt = 0;
+}
 // Last-known stats per pool, kept beyond the universe window — when a pool
 // drops out of Krystal's top-500 (e.g. a crash collapsing its volume), the
 // drawdown signal must NOT silently vanish (safety audit: the rotation gate
@@ -262,6 +270,9 @@ export async function fetchKrystalUniverse(
   if (universeCache !== null && now - universeCache.fetchedAt < UNIVERSE_TTL_MS) {
     return universeCache.pools;
   }
+  if (now < retryAfterAt) {
+    return staleOrEmptyUniverse(now);
+  }
   const fetchImpl = options.fetchImpl ?? fetch;
   const base = (options.baseUrl ?? process.env.KRYSTAL_API_URL ?? DEFAULT_API_URL)
     .trim()
@@ -274,18 +285,21 @@ export async function fetchKrystalUniverse(
     const response = await fetchImpl(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!response.ok) {
       logger.warn("Krystal universe fetch rejected", { status: response.status });
+      retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
       return staleOrEmptyUniverse(now);
     }
     const raw: unknown = await response.json();
     const result = isObject(raw) ? raw.result : null;
     if (!Array.isArray(result)) {
       logger.warn("Krystal universe response malformed");
+      retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
       return staleOrEmptyUniverse(now);
     }
     // SAFETY: Array.isArray narrows result to an array; elements are still
     // untrusted JSON and fillUniverseFromResult validates each entry.
     const pools = fillUniverseFromResult(result as unknown[]);
     universeCache = { fetchedAt: Date.now(), pools };
+    retryAfterAt = 0;
     pruneStaleLastKnown();
     logger.info("Krystal universe refreshed", { count: pools.size });
     return pools;
@@ -293,6 +307,7 @@ export async function fetchKrystalUniverse(
     logger.warn("Krystal universe fetch failed", {
       error: e instanceof Error ? e.message : String(e),
     });
+    retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
     return universeCache?.pools ?? new Map();
   }
 }
