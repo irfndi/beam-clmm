@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { program, buildLayer } from "./program.js";
 import { ConfigService, ConfigLive } from "./config-service.js";
 import { AdapterService } from "./services.js";
-import { CHAIN_ID, BEAM_CHAIN_NAME } from "./adapter-service.js";
+import { ACTIVE_CHAIN_ID, BEAM_CHAIN_NAME } from "./adapter-service.js";
 import { createLogger } from "./logger.js";
 import { errorReporter } from "./error-reporter.js";
 import { getCurrentVersion } from "./version.js";
@@ -119,16 +119,16 @@ export function runEngine(): Promise<void> {
           Effect.map((id) => id as number | null),
         )
       : Effect.succeed<number | null>(null);
-    if (connectedChainId !== null && connectedChainId !== CHAIN_ID) {
+    if (connectedChainId !== null && connectedChainId !== ACTIVE_CHAIN_ID) {
       return yield* Effect.fail(
         new Error(
-          `Refusing to start: RPC reports chain ${connectedChainId}, expected ${CHAIN_ID} ` +
+          `Refusing to start: RPC reports chain ${connectedChainId}, expected ${ACTIVE_CHAIN_ID} ` +
             `(${BEAM_CHAIN_NAME}, active via BEAM_CHAIN). Fix RPC_URL / BEAM_CHAIN before running the engine.`,
         ),
       );
     }
-    if (connectedChainId === CHAIN_ID) {
-      logger.info(`Chain verified: ${BEAM_CHAIN_NAME} (${CHAIN_ID})`);
+    if (connectedChainId === ACTIVE_CHAIN_ID) {
+      logger.info(`Chain verified: ${BEAM_CHAIN_NAME} (${ACTIVE_CHAIN_ID})`);
     } else {
       logger.info(
         "Chain verification skipped (RPC unreachable at boot); first scan cycle will surface connectivity",
