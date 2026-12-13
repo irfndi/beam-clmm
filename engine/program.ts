@@ -135,6 +135,7 @@ import {
   KrystalLive,
   enrichPoolFromKrystal,
   krystalStatsToDiscoveredPool,
+  type KrystalPoolStats,
 } from "./krystal-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -6669,6 +6670,57 @@ export const program = Effect.gen(function* () {
       }
     });
 
+  // BR-13: Gecko stats are only consulted per-pool when Krystal AND
+  // DefiLlama both miss (resolveStatsStage order). Prefetching the whole
+  // scan set unconditionally wastes a batched request whenever the
+  // measured sources cover it (common on Base via DefiLlama). Compute
+  // the uncovered subset from the already-cached universes/prefetch:
+  // krystal universe map + defillama lookup against prefetched state.
+  // Pools without prefetched state keep the old behavior (included).
+  const geckoPrefetchTargets = (
+    getPrefetched: (poolAddress: string) => { state: PoolState; bins: BinArray | null } | undefined,
+  ): Effect.Effect<ReadonlyArray<string>, never, never> =>
+    Effect.gen(function* () {
+      if (
+        poolsToScan.length === 0 ||
+        (config.krystalEnabled === false && config.defillamaEnabled !== true)
+      ) {
+        return poolsToScan;
+      }
+      const krystalUniverse =
+        config.krystalEnabled !== false
+          ? yield* krystal
+              .getUniverse()
+              .pipe(Effect.orElseSucceed(() => new Map<string, KrystalPoolStats>()))
+          : new Map<string, KrystalPoolStats>();
+      const uncovered: string[] = [];
+      for (const poolAddress of poolsToScan) {
+        if (krystalUniverse.has(poolAddress.toLowerCase())) continue;
+        const prefetched = getPrefetched(poolAddress);
+        if (prefetched === undefined) {
+          uncovered.push(poolAddress);
+          continue;
+        }
+        const raw = prefetched.state;
+        const dlStats =
+          config.defillamaEnabled === true
+            ? yield* Effect.promise(() =>
+                getDefiLlamaPoolStats(
+                  {
+                    poolAddress,
+                    tokenX: raw.tokenX,
+                    tokenY: raw.tokenY,
+                    tickSpacing: raw.binStep,
+                  },
+                  { endpoint: config.defillamaEndpoint },
+                ),
+              ).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        if (dlStats === null) uncovered.push(poolAddress);
+      }
+      return uncovered;
+    });
+
   const runPoolScanLoop = (
     cycle: AgentCycle,
     idleRedeployCandidates: IdleRedeployCandidate[],
@@ -6684,7 +6736,7 @@ export const program = Effect.gen(function* () {
       // makes the per-pool 2.1s pacing irrelevant to wall-clock cycle time.
       const prefetchGecko = gecko.prefetchPools;
       if (config.geckoTerminalEnabled !== false && prefetchGecko !== undefined) {
-        yield* prefetchGecko(poolsToScan).pipe(Effect.ignore);
+        yield* prefetchGecko(yield* geckoPrefetchTargets(getPrefetched)).pipe(Effect.ignore);
       }
 
       for (const poolAddress of poolsToScan) {
