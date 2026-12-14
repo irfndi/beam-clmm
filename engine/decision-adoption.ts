@@ -22,7 +22,7 @@
  */
 
 import type { EngineDecision } from "./core/decide.js";
-import type { ActionType, AgentDecision } from "./types.js";
+import type { AgentDecision } from "./types.js";
 
 export type AdoptionVerdict =
   | "agreed"
@@ -59,28 +59,10 @@ export interface AdoptionResult {
   readonly detail: string;
 }
 
-/**
- * Rebuild the decision with a new verb. `rebalanceParams` and
- * `positionSizeUsd` belong to the verb they were computed for, so they are
- * dropped: an EXIT carrying a stale deposit size is a lie in the audit log.
- */
-function rebuild(
-  legacy: AgentDecision,
-  action: ActionType,
-  confidence: number,
-  reasoning: string,
-  positionId?: string,
-  positionSizeUsd?: number,
-): AgentDecision {
-  return {
-    action,
-    poolAddress: legacy.poolAddress,
-    confidence,
-    reasoning,
-    ...(positionId !== undefined && { positionId }),
-    ...(positionSizeUsd !== undefined && positionSizeUsd > 0 && { positionSizeUsd }),
-  };
-}
+// Decisions are rebuilt per verb below: `rebalanceParams` and
+// `positionSizeUsd` belong to the verb they were computed for, so they are
+// dropped on a verb change — an EXIT carrying a stale deposit size is a lie
+// in the audit log.
 
 /** Decide whether the rule core's action replaces the legacy one. */
 export function adoptRuleDecision(input: AdoptionInput): AdoptionResult {
@@ -115,14 +97,13 @@ export function adoptRuleDecision(input: AdoptionInput): AdoptionResult {
       };
     }
     return {
-      decision: rebuild(
-        legacy,
-        "ENTER",
-        engine.confidence,
-        `[rules] ${engine.reasoning}`,
-        undefined,
-        plan.positionSizeUsd,
-      ),
+      decision: {
+        action: "ENTER",
+        poolAddress: legacy.poolAddress,
+        confidence: engine.confidence,
+        reasoning: `[rules] ${engine.reasoning}`,
+        positionSizeUsd: plan.positionSizeUsd,
+      },
       adopted: true,
       verdict: "entered-through-gates",
       detail: `rules ENTER $${plan.positionSizeUsd.toFixed(
@@ -150,13 +131,13 @@ export function adoptRuleDecision(input: AdoptionInput): AdoptionResult {
       };
     }
     return {
-      decision: rebuild(
-        legacy,
-        "EXIT",
-        engine.confidence,
-        `[rules] ${engine.reasoning}`,
-        input.targetPositionId,
-      ),
+      decision: {
+        action: "EXIT",
+        poolAddress: legacy.poolAddress,
+        confidence: engine.confidence,
+        reasoning: `[rules] ${engine.reasoning}`,
+        positionId: input.targetPositionId,
+      },
       adopted: true,
       verdict: "exit-upgraded",
       detail: `rules EXIT overrides legacy ${legacy.action}`,
@@ -165,7 +146,12 @@ export function adoptRuleDecision(input: AdoptionInput): AdoptionResult {
 
   // Only HOLD remains: every other ActionType returned above.
   return {
-    decision: rebuild(legacy, "HOLD", engine.confidence, `[rules] ${engine.reasoning}`),
+    decision: {
+      action: "HOLD",
+      poolAddress: legacy.poolAddress,
+      confidence: engine.confidence,
+      reasoning: `[rules] ${engine.reasoning}`,
+    },
     adopted: true,
     verdict: "vetoed",
     detail: `rules HOLD suppresses legacy ${legacy.action}`,

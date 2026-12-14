@@ -813,13 +813,38 @@ describe("hasSyncProposalTransport", () => {
 });
 
 describe("decisionChangesExecutableBehavior", () => {
-  const base = (overrides: Partial<AgentDecision> = {}): AgentDecision => ({
-    action: "HOLD",
-    poolAddress: "pool-a",
-    confidence: 0.5,
-    reasoning: "deterministic",
-    ...overrides,
-  });
+  const base = (overrides: Partial<AgentDecision> = {}): AgentDecision => {
+    const common = {
+      poolAddress: overrides.poolAddress ?? "pool-a",
+      confidence: overrides.confidence ?? 0.5,
+      reasoning: overrides.reasoning ?? "deterministic",
+      ...(overrides.positionId !== undefined && { positionId: overrides.positionId }),
+    };
+    switch (overrides.action ?? "HOLD") {
+      case "ENTER":
+        return {
+          ...common,
+          action: "ENTER",
+          positionSizeUsd:
+            "positionSizeUsd" in overrides && overrides.positionSizeUsd !== undefined
+              ? overrides.positionSizeUsd
+              : 1_000,
+        };
+      case "REBALANCE":
+        return {
+          ...common,
+          action: "REBALANCE",
+          rebalanceParams:
+            "rebalanceParams" in overrides && overrides.rebalanceParams !== undefined
+              ? overrides.rebalanceParams
+              : { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 0 },
+        };
+      case "EXIT":
+        return { ...common, action: "EXIT" };
+      case "HOLD":
+        return { ...common, action: "HOLD" };
+    }
+  };
 
   it("is false for pure preserve-original echoes", () => {
     expect(decisionChangesExecutableBehavior(base(), base({ reasoning: "advisor" }))).toBe(false);
@@ -832,42 +857,46 @@ describe("decisionChangesExecutableBehavior", () => {
     expect(decisionChangesExecutableBehavior(base(), base({ confidence: 0.9 }))).toBe(true);
   });
 
-  it("is true when positionSizeUsd appears, disappears, or changes", () => {
-    expect(decisionChangesExecutableBehavior(base(), base({ positionSizeUsd: 1_000 }))).toBe(true);
-    expect(decisionChangesExecutableBehavior(base({ positionSizeUsd: 1_000 }), base())).toBe(true);
+  it("is true when positionSizeUsd changes between ENTERs", () => {
     expect(
       decisionChangesExecutableBehavior(
-        base({ positionSizeUsd: 1_000 }),
-        base({ positionSizeUsd: 2_000 }),
+        base({ action: "ENTER", positionSizeUsd: 1_000 }),
+        base({ action: "ENTER", positionSizeUsd: 2_000 }),
       ),
     ).toBe(true);
     expect(
       decisionChangesExecutableBehavior(
-        base({ positionSizeUsd: 1_000 }),
-        base({ positionSizeUsd: 1_000 }),
+        base({ action: "ENTER", positionSizeUsd: 1_000 }),
+        base({ action: "ENTER", positionSizeUsd: 1_000 }),
       ),
     ).toBe(false);
   });
 
-  it("is true when rebalanceParams appear, disappear, or change bin ids", () => {
+  it("is true when rebalanceParams change bin ids between REBALANCEs", () => {
     const params = { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 0 };
-    expect(decisionChangesExecutableBehavior(base(), base({ rebalanceParams: params }))).toBe(true);
-    expect(decisionChangesExecutableBehavior(base({ rebalanceParams: params }), base())).toBe(true);
     expect(
       decisionChangesExecutableBehavior(
-        base({ rebalanceParams: params }),
-        base({ rebalanceParams: { ...params, newUpperBinId: 120 } }),
+        base({ action: "REBALANCE", rebalanceParams: params }),
+        base({ action: "REBALANCE", rebalanceParams: { ...params, newUpperBinId: 120 } }),
       ),
     ).toBe(true);
+    expect(
+      decisionChangesExecutableBehavior(
+        base({ action: "REBALANCE", rebalanceParams: params }),
+        base({ action: "REBALANCE", rebalanceParams: params }),
+      ),
+    ).toBe(false);
   });
 
   it("ignores slippage-only differences, mirroring rebalanceParamsEqual", () => {
     expect(
       decisionChangesExecutableBehavior(
         base({
+          action: "REBALANCE",
           rebalanceParams: { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 50 },
         }),
         base({
+          action: "REBALANCE",
           rebalanceParams: { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 0 },
         }),
       ),
@@ -941,13 +970,38 @@ describe("recordAppliedProposalRiskApproval", () => {
 });
 
 describe("shouldPenalizeAppliedProposalDenial", () => {
-  const base = (overrides: Partial<AgentDecision> = {}): AgentDecision => ({
-    action: "HOLD",
-    poolAddress: "pool-a",
-    confidence: 0.5,
-    reasoning: "deterministic",
-    ...overrides,
-  });
+  const base = (overrides: Partial<AgentDecision> = {}): AgentDecision => {
+    const common = {
+      poolAddress: overrides.poolAddress ?? "pool-a",
+      confidence: overrides.confidence ?? 0.5,
+      reasoning: overrides.reasoning ?? "deterministic",
+      ...(overrides.positionId !== undefined && { positionId: overrides.positionId }),
+    };
+    switch (overrides.action ?? "HOLD") {
+      case "ENTER":
+        return {
+          ...common,
+          action: "ENTER",
+          positionSizeUsd:
+            "positionSizeUsd" in overrides && overrides.positionSizeUsd !== undefined
+              ? overrides.positionSizeUsd
+              : 1_000,
+        };
+      case "REBALANCE":
+        return {
+          ...common,
+          action: "REBALANCE",
+          rebalanceParams:
+            "rebalanceParams" in overrides && overrides.rebalanceParams !== undefined
+              ? overrides.rebalanceParams
+              : { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 0 },
+        };
+      case "EXIT":
+        return { ...common, action: "EXIT" };
+      case "HOLD":
+        return { ...common, action: "HOLD" };
+    }
+  };
 
   it("is false when no behavior-changing proposal was applied", () => {
     expect(

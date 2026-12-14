@@ -9,6 +9,7 @@ import { parseProposalResponse } from "../engine/proposal-schema.js";
 import type { RiskContext } from "../engine/services.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import type { AgentDecision, AgentProposal, Position } from "../engine/types.js";
+import { enterSizeUsd, rebalanceParamsOf } from "../engine/types.js";
 import type { AgentRuntimeContext } from "../engine/agent-transport.js";
 
 function makeProposal(
@@ -352,7 +353,7 @@ describe("evaluateAgentProposal", () => {
       makeConfig(),
     );
     expect(result.valid).toBe(true);
-    expect(result.adjustedDecision?.positionSizeUsd).toBe(1_000);
+    expect(result.adjustedDecision && enterSizeUsd(result.adjustedDecision)).toBe(1_000);
   });
 
   it("waives the confidence floor for a matching REBALANCE echo despite differing slippage", () => {
@@ -392,7 +393,9 @@ describe("evaluateAgentProposal", () => {
       makeConfig(),
     );
     expect(result.valid).toBe(true);
-    expect(result.adjustedDecision?.rebalanceParams?.newUpperBinId).toBe(110);
+    expect(
+      result.adjustedDecision && rebalanceParamsOf(result.adjustedDecision)?.newUpperBinId,
+    ).toBe(110);
   });
 
   it("applies the confidence floor when the proposal changes the position size", () => {
@@ -469,7 +472,7 @@ describe("evaluateAgentProposal", () => {
       makeConfig(),
     );
     expect(result.valid).toBe(true);
-    expect(result.adjustedDecision?.positionSizeUsd).toBeLessThan(10_000);
+    expect(result.adjustedDecision && enterSizeUsd(result.adjustedDecision)).toBeLessThan(10_000);
   });
 
   it("rejects REBALANCE without rebalanceParams", () => {
@@ -813,7 +816,7 @@ describe("proposal template echo end-to-end", () => {
       makeConfig(),
     );
     expect(result.valid).toBe(true);
-    expect(result.adjustedDecision?.positionSizeUsd).toBe(2_500);
+    expect(result.adjustedDecision && enterSizeUsd(result.adjustedDecision)).toBe(2_500);
   });
 
   it("a faithful template echo of a low-confidence REBALANCE round-trips the bin range and passes the waiver", () => {
@@ -850,7 +853,9 @@ describe("proposal template echo end-to-end", () => {
       makeConfig(),
     );
     expect(result.valid).toBe(true);
-    expect(result.adjustedDecision?.rebalanceParams?.newUpperBinId).toBe(520);
+    expect(
+      result.adjustedDecision && rebalanceParamsOf(result.adjustedDecision)?.newUpperBinId,
+    ).toBe(520);
   });
 });
 

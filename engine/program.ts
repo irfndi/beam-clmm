@@ -178,6 +178,7 @@ import type {
   PoolSnapshot,
   PoolState,
   Position,
+  RebalanceDecision,
   RebalanceParams,
   SignalWeights,
   ActionType,
@@ -187,7 +188,7 @@ import type {
   TokenCandidateRecord,
   MemoryEntry,
 } from "./types.js";
-import { isFeeMeasuredStatsSource } from "./types.js";
+import { enterSizeUsd, isFeeMeasuredStatsSource, rebalanceParamsOf } from "./types.js";
 
 import type {
   AgentPositionState,
@@ -529,11 +530,11 @@ export function decisionChangesExecutableBehavior(
   ) {
     return true;
   }
-  if ((before.positionSizeUsd ?? undefined) !== (after.positionSizeUsd ?? undefined)) {
+  if (enterSizeUsd(before) !== enterSizeUsd(after)) {
     return true;
   }
-  const beforeParams = before.rebalanceParams;
-  const afterParams = after.rebalanceParams;
+  const beforeParams = rebalanceParamsOf(before);
+  const afterParams = rebalanceParamsOf(after);
   if (beforeParams === undefined && afterParams === undefined) return false;
   if (beforeParams === undefined || afterParams === undefined) return true;
   // Slippage is intentionally excluded, mirroring rebalanceParamsEqual in
@@ -596,11 +597,10 @@ export const shouldPenalizeAppliedProposalDenial = (args: {
   }
   const executableParamsUnchanged =
     args.preApplyDecision.action === args.appliedDecision.action &&
-    (args.preApplyDecision.positionSizeUsd ?? undefined) ===
-      (args.appliedDecision.positionSizeUsd ?? undefined) &&
+    enterSizeUsd(args.preApplyDecision) === enterSizeUsd(args.appliedDecision) &&
     rebalanceParamsEquivalent(
-      args.preApplyDecision.rebalanceParams,
-      args.appliedDecision.rebalanceParams,
+      rebalanceParamsOf(args.preApplyDecision),
+      rebalanceParamsOf(args.appliedDecision),
     );
   return !executableParamsUnchanged || args.isPreApplyRiskApproved();
 };
@@ -1488,12 +1488,11 @@ function executePaperExit(
 
 function executePaperRebalance(
   deps: ExecutePaperDeps,
-  decision: AgentDecision,
+  decision: RebalanceDecision,
   pool: ExecutePaperPool,
 ): Effect.Effect<void, never, never> {
   return Effect.gen(function* () {
     const { db, trackedPositions } = deps;
-    if (decision.rebalanceParams === undefined) return;
     const current = resolveTargetPosition(trackedPositions, decision);
     if (current) {
       const updated: PositionRecord = {
@@ -5188,7 +5187,7 @@ export const program = Effect.gen(function* () {
           hasOpenPosition: overlayHasOpenPosition,
         })
         .pipe(Effect.orElseSucceed(() => null));
-      if (enhanced) {
+      if (enhanced && !isAgentProposal(enhanced)) {
         idleRedeployLogger.info("Agent veto override on idle-redeploy", {
           pool: overlayPoolAddress,
           from: decision.action,
@@ -5589,7 +5588,7 @@ export const program = Effect.gen(function* () {
               approved: false,
               reason: pauseBlockReason,
             };
-      if (riskResult.adjustedSizeUsd) {
+      if (riskResult.adjustedSizeUsd && riskedDecision.action === "ENTER") {
         riskedDecision = {
           ...riskedDecision,
           positionSizeUsd: riskResult.adjustedSizeUsd,
@@ -5676,7 +5675,7 @@ export const program = Effect.gen(function* () {
       // entry size; otherwise the pass would open a SMALLER second position that
       // consumes a slot and fragments capital despite the feature being a wider
       // entry. A modeled/unknown size (undefined) fails closed to 0 → skip.
-      const finalRedeploySizeUsd = decision.positionSizeUsd ?? 0;
+      const finalRedeploySizeUsd = enterSizeUsd(decision) ?? 0;
       if (finalRedeploySizeUsd <= candidate.normalEntrySizeUsd) {
         idleRedeployLogger.info("Idle redeploy widened size does not exceed normal entry", {
           pool: candidate.poolAddress,
@@ -5736,7 +5735,7 @@ export const program = Effect.gen(function* () {
       // budget cannot cover (the widened size would make it worse). Skip
       // capacity-limited; the next cycle re-evaluates.
       if (solFundedEntryMode) {
-        const redeploySizeUsd = decision.positionSizeUsd;
+        const redeploySizeUsd = enterSizeUsd(decision);
         if (redeploySizeUsd !== undefined) {
           const neededLamports = estimateEntrySolLamports({
             positionSizeUsd: redeploySizeUsd,
@@ -5952,7 +5951,7 @@ export const program = Effect.gen(function* () {
         sessionEntriesExecuted++;
         idleRedeployLogger.info("Idle capital redeployed", {
           pool: candidate.poolAddress,
-          sizeUsd: decision.positionSizeUsd,
+          sizeUsd: enterSizeUsd(decision),
           idleCapitalUsd,
           paperTrading: config.paperTrading,
         });
@@ -7131,7 +7130,7 @@ export const program = Effect.gen(function* () {
     return undefined;
   };
 
-  const isAgentProposal = (value: AgentDecision | null): value is AgentProposal =>
+  const isAgentProposal = (value: AgentDecision | AgentProposal | null): value is AgentProposal =>
     value !== null && "proposalId" in value && "source" in value && "status" in value;
 
   // ─── Per-pool evaluation ───────────────────────────────────────────────────
@@ -9751,7 +9750,7 @@ export const program = Effect.gen(function* () {
                               return Effect.succeed(null);
                             }),
                           );
-                        if (enhanced) {
+                        if (enhanced && !isAgentProposal(enhanced)) {
                           logger.info("Agent override", {
                             pool: poolAddress,
                             from: decision.action,
@@ -10146,9 +10145,13 @@ export const program = Effect.gen(function* () {
                     action: decision.action,
                   });
                   decision = {
-                    ...decision,
                     action: "HOLD",
+                    poolAddress: decision.poolAddress,
+                    confidence: decision.confidence,
                     reasoning: `Supervised mode: awaiting approved proposal (held ${decision.action}: ${decision.reasoning})`,
+                    ...(decision.positionId !== undefined && {
+                      positionId: decision.positionId,
+                    }),
                   };
                 }
 
@@ -10202,8 +10205,8 @@ export const program = Effect.gen(function* () {
                       100;
                     const oorH = (Date.now() - tailPos.outOfRangeSince) / 3600000;
                     decision = {
-                      ...decision,
                       action: "EXIT",
+                      poolAddress: decision.poolAddress,
                       confidence: 1,
                       reasoning: `[hard-stop] ${lossPct.toFixed(1)}% + ${oorH.toFixed(1)}h OOR — tail cut`,
                       positionId: tailPos.positionId,
@@ -10231,8 +10234,8 @@ export const program = Effect.gen(function* () {
                       ) {
                         const ageH = (Date.now() - agedPos.timestamp) / 3600000;
                         decision = {
-                          ...decision,
                           action: "EXIT",
+                          poolAddress: decision.poolAddress,
                           confidence: 0.9,
                           reasoning: `[time-stop] ${ageH.toFixed(1)}h > ${(config.maxPositionAgeMs ?? 0) / 3600000}h — stale`,
                           positionId: agedPos.positionId,
@@ -10277,10 +10280,14 @@ export const program = Effect.gen(function* () {
                       : risk.evaluate(decision, riskCtx)
                     : { approved: false, reason: pauseBlockReason };
 
-                // Apply risk-adjusted position size cap
+                // Apply risk-adjusted position size cap (immutable rebuild —
+                // the pre-apply decision snapshot must stay untouched).
                 if (riskResult.adjustedSizeUsd && decision.action === "ENTER") {
-                  decision.positionSizeUsd = riskResult.adjustedSizeUsd;
-                  decision.reasoning += ` (size capped to $${riskResult.adjustedSizeUsd.toFixed(0)})`;
+                  decision = {
+                    ...decision,
+                    positionSizeUsd: riskResult.adjustedSizeUsd,
+                    reasoning: `${decision.reasoning} (size capped to $${riskResult.adjustedSizeUsd.toFixed(0)})`,
+                  };
                 }
                 return riskResult;
               });
@@ -10321,7 +10328,7 @@ export const program = Effect.gen(function* () {
                     : null,
                 candidateSizeUsd:
                   legacy.action === "ENTER"
-                    ? (legacy.positionSizeUsd ?? 0)
+                    ? (enterSizeUsd(legacy) ?? 0)
                     : (pos?.currentValueUsd ?? 0),
                 legacyDecision: legacy,
                 riskApproved,

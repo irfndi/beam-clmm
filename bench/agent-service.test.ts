@@ -20,13 +20,36 @@ import type {
 } from "../engine/agent-transport.js";
 
 function makeDecision(overrides: Partial<AgentDecision> = {}): AgentDecision {
-  return {
-    poolAddress: "Pool111111111111111111111111111111111111111",
-    action: "ENTER",
-    confidence: 0.85,
-    reasoning: "strong fee/IL ratio",
-    ...overrides,
+  const common = {
+    poolAddress: overrides.poolAddress ?? "Pool111111111111111111111111111111111111111",
+    confidence: overrides.confidence ?? 0.85,
+    reasoning: overrides.reasoning ?? "strong fee/IL ratio",
+    ...(overrides.positionId !== undefined && { positionId: overrides.positionId }),
   };
+  switch (overrides.action ?? "ENTER") {
+    case "ENTER":
+      return {
+        ...common,
+        action: "ENTER",
+        positionSizeUsd:
+          "positionSizeUsd" in overrides && overrides.positionSizeUsd !== undefined
+            ? overrides.positionSizeUsd
+            : 1_000,
+      };
+    case "REBALANCE":
+      return {
+        ...common,
+        action: "REBALANCE",
+        rebalanceParams:
+          "rebalanceParams" in overrides && overrides.rebalanceParams !== undefined
+            ? overrides.rebalanceParams
+            : { newLowerBinId: 4980, newUpperBinId: 5020, slippageBps: 50 },
+      };
+    case "EXIT":
+      return { ...common, action: "EXIT" };
+    case "HOLD":
+      return { ...common, action: "HOLD" };
+  }
 }
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {

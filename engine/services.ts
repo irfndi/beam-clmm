@@ -163,9 +163,7 @@ export interface AdapterApi {
    * ~2 round trips per pool total. Optional so test mocks compile unchanged;
    * callers fall back to sequential getPoolState/getBinArray when absent.
    */
-  readonly getPoolStatesWithBins?: (
-    poolAddresses: ReadonlyArray<string>,
-  ) => Effect.Effect<
+  readonly getPoolStatesWithBins?: (poolAddresses: ReadonlyArray<string>) => Effect.Effect<
     ReadonlyMap<
       string,
       {
@@ -1535,7 +1533,10 @@ export interface AgentApi {
   readonly enhanceDecision: (
     decision: AgentDecision,
     context: AgentRuntimeContext,
-  ) => Effect.Effect<AgentDecision | null, Error>;
+    // Veto mode returns an adjusted AgentDecision; proposal modes return the
+    // raw AgentProposal for the caller's risk gates. Callers discriminate
+    // with isAgentProposal (proposalId/source/status presence).
+  ) => Effect.Effect<AgentDecision | AgentProposal | null, Error>;
   /** True when the rolling proposal-latency window says sync prompts should
    *  be skipped this cycle (fail-open: the caller skips WITHOUT arming
    *  backoff or circuit failure). */

@@ -3,12 +3,23 @@ import { applyCopySignalBoost, parseCopySignalPayload } from "../engine/copy-tra
 import type { AgentDecision } from "../engine/types.js";
 
 const wallet = "11111111111111111111111111111111";
-const baseDecision = (action: AgentDecision["action"]): AgentDecision => ({
-  action,
-  poolAddress: "pool",
-  confidence: 0.7,
-  reasoning: "base",
-});
+const baseDecision = (action: AgentDecision["action"]): AgentDecision => {
+  const common = { poolAddress: "pool", confidence: 0.7, reasoning: "base" };
+  switch (action) {
+    case "ENTER":
+      return { ...common, action, positionSizeUsd: 100 };
+    case "REBALANCE":
+      return {
+        ...common,
+        action,
+        rebalanceParams: { newLowerBinId: 1, newUpperBinId: 9, slippageBps: 50 },
+      };
+    case "EXIT":
+      return { ...common, action };
+    case "HOLD":
+      return { ...common, action };
+  }
+};
 
 describe("copy-trading signals", () => {
   it("boosts an eligible decision without exceeding the cap", () => {
