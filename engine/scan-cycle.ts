@@ -31,6 +31,13 @@ export interface IdleRedeployCandidate {
   readonly netDriftBins: number;
 }
 
+/** One prefetched pool entry from the batched state+bins read. */
+export interface PrefetchedPoolEntry {
+  readonly state: PoolState;
+  readonly bins: BinArray | null;
+  readonly sqrtPriceX96?: bigint | undefined;
+}
+
 export interface ScanCycleDeps {
   readonly config: AppConfig;
   readonly db: DbApi;
@@ -52,7 +59,9 @@ export interface ScanCycleDeps {
   readonly rebuildPoolsToScan: () => void;
   readonly processSettlementPhase: () => Effect.Effect<number, never, never>;
   readonly resolveCycleExecutionFailuresPause: () => Effect.Effect<void, never, never>;
-  readonly refreshCycleWallet: () => Effect.Effect<void, never, never>;
+  readonly refreshCycleWallet: (
+    getPrefetched: (poolAddress: string) => PrefetchedPoolEntry | undefined,
+  ) => Effect.Effect<void, never, never>;
   readonly hydrateChallengePeak: () => Effect.Effect<void, never, never>;
   readonly hydrateChallengeCooldowns: () => Effect.Effect<void, never, never>;
   readonly hydrateChallengeFirstSeen: () => Effect.Effect<void, never, never>;
@@ -64,7 +73,7 @@ export interface ScanCycleDeps {
     cycle: AgentCycle,
     idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
-    getPrefetched: (poolAddress: string) => { state: PoolState; bins: BinArray | null } | undefined,
+    getPrefetched: (poolAddress: string) => PrefetchedPoolEntry | undefined,
   ) => Effect.Effect<void, never, never>;
   readonly runRedeployAndDecay: (
     cycle: AgentCycle,
@@ -135,7 +144,20 @@ export function createScanCycle(deps: ScanCycleDeps): ScanCycle {
         return;
       }
 
-      yield* deps.refreshCycleWallet();
+      // Prefetch moved above wallet refresh (BR-9 PR-A): read-only batched
+      // reads whose slot0 the wallet mark pass reuses via getPrefetched —
+      // previously marks re-read quote state per pool after this same data
+      // was fetched below. Settlement phase above is unaffected (prefetch
+      // mutates no engine state).
+      const prefetched =
+        deps.adapter.getPoolStatesWithBins !== undefined
+          ? yield* deps.adapter
+              .getPoolStatesWithBins([...deps.getPoolsToScan()])
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+      const getPrefetched = (poolAddress: string) => prefetched?.get(poolAddress.toLowerCase());
+
+      yield* deps.refreshCycleWallet(getPrefetched);
       yield* deps.hydrateChallengePeak();
       yield* deps.hydrateChallengeCooldowns();
       yield* deps.hydrateChallengeFirstSeen();
@@ -158,19 +180,7 @@ export function createScanCycle(deps: ScanCycleDeps): ScanCycle {
       // counting from here (the pool loop records them).
       deps.resetExecutionFailures();
 
-      // One batched state+bins read for the whole scan (when the adapter
-      // exposes it): per-pool getPoolState+getBinArray cost 3-6 round trips
-      // each with duplicate slot0/tickSpacing reads; the batched path is ~2 per
-      // pool total. Pools missing from the map fall back to the sequential
-      // per-pool read inside evaluatePool.
-      const prefetched =
-        deps.adapter.getPoolStatesWithBins !== undefined
-          ? yield* deps.adapter
-              .getPoolStatesWithBins([...deps.getPoolsToScan()])
-              .pipe(Effect.orElseSucceed(() => null))
-          : null;
-      const getPrefetched = (poolAddress: string) => prefetched?.get(poolAddress.toLowerCase());
-
+      // (Prefetch computed above, before wallet refresh — see there.)
       yield* deps.runPoolScanLoop(cycle, idleRedeployCandidates, executedExitPools, getPrefetched);
       yield* deps.runRedeployAndDecay(
         cycle,
