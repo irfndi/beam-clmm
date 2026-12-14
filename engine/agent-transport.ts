@@ -46,7 +46,6 @@ export interface AgentPositionState {
 }
 
 export interface AgentRuntimeResponse {
-  readonly override: AgentDecision | null;
   readonly raw: string;
   readonly latencyMs: number;
 }
