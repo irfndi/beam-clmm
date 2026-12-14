@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { adoptRuleDecision } from "../engine/decision-adoption.js";
 import type { EngineDecision } from "../engine/core/decide.js";
 import type { ActionType, AgentDecision } from "../engine/types.js";
+import { enterSizeUsd, rebalanceParamsOf } from "../engine/types.js";
 
 function engineDecision(
   action: ActionType,
@@ -33,13 +34,36 @@ function engineDecision(
 }
 
 function legacyDecision(overrides: Partial<AgentDecision> = {}): AgentDecision {
-  return {
-    action: "ENTER",
-    poolAddress: "0xpool",
-    confidence: 0.6,
-    reasoning: "legacy branch table",
-    ...overrides,
+  const common = {
+    poolAddress: overrides.poolAddress ?? "0xpool",
+    confidence: overrides.confidence ?? 0.6,
+    reasoning: overrides.reasoning ?? "legacy branch table",
+    ...(overrides.positionId !== undefined && { positionId: overrides.positionId }),
   };
+  switch (overrides.action ?? "ENTER") {
+    case "ENTER":
+      return {
+        ...common,
+        action: "ENTER",
+        positionSizeUsd:
+          "positionSizeUsd" in overrides && overrides.positionSizeUsd !== undefined
+            ? overrides.positionSizeUsd
+            : 100,
+      };
+    case "REBALANCE":
+      return {
+        ...common,
+        action: "REBALANCE",
+        rebalanceParams:
+          "rebalanceParams" in overrides && overrides.rebalanceParams !== undefined
+            ? overrides.rebalanceParams
+            : { newLowerBinId: 1, newUpperBinId: 9, slippageBps: 50 },
+      };
+    case "EXIT":
+      return { ...common, action: "EXIT" };
+    case "HOLD":
+      return { ...common, action: "HOLD" };
+  }
 }
 
 describe("rule-core adoption", () => {
@@ -53,7 +77,7 @@ describe("rule-core adoption", () => {
     expect(result.adopted).toBe(false);
     expect(result.verdict).toBe("agreed");
     expect(result.decision).toBe(legacy);
-    expect(result.decision.positionSizeUsd).toBe(250);
+    expect(enterSizeUsd(result.decision)).toBe(250);
   });
 
   it("adopts a HOLD veto and drops the entry size", () => {
@@ -65,7 +89,7 @@ describe("rule-core adoption", () => {
     expect(result.adopted).toBe(true);
     expect(result.verdict).toBe("vetoed");
     expect(result.decision.action).toBe("HOLD");
-    expect(result.decision.positionSizeUsd).toBeUndefined();
+    expect(enterSizeUsd(result.decision)).toBeUndefined();
     expect(result.decision.reasoning).toContain("[rules]");
     expect(result.decision.poolAddress).toBe("0xpool");
   });
@@ -80,7 +104,7 @@ describe("rule-core adoption", () => {
       targetPositionId: "pos-1",
     });
     expect(result.decision.action).toBe("HOLD");
-    expect(result.decision.rebalanceParams).toBeUndefined();
+    expect(rebalanceParamsOf(result.decision)).toBeUndefined();
   });
 
   it("never cancels a legacy EXIT, even when rules says HOLD", () => {
@@ -106,7 +130,7 @@ describe("rule-core adoption", () => {
     expect(result.verdict).toBe("exit-upgraded");
     expect(result.decision.action).toBe("EXIT");
     expect(result.decision.positionId).toBe("pos-42");
-    expect(result.decision.positionSizeUsd).toBeUndefined();
+    expect(enterSizeUsd(result.decision)).toBeUndefined();
   });
 
   it("refuses a rules EXIT with no unambiguous position", () => {
@@ -143,7 +167,7 @@ describe("rule-core adoption", () => {
     expect(result.adopted).toBe(true);
     expect(result.verdict).toBe("entered-through-gates");
     expect(result.decision.action).toBe("ENTER");
-    expect(result.decision.positionSizeUsd).toBe(327.5);
+    expect(enterSizeUsd(result.decision)).toBe(327.5);
     expect(result.decision.reasoning).toContain("[rules]");
   });
 

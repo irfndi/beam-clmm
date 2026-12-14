@@ -3,13 +3,36 @@ import { evaluateRisk } from "../engine/risk-service.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 
 function makeDecision(overrides: Partial<AgentDecision> = {}): AgentDecision {
-  return {
-    action: "HOLD",
-    poolAddress: "TestPool111111111111111111111111111111111111",
-    confidence: 0.75,
-    reasoning: "Test decision",
-    ...overrides,
+  const common = {
+    poolAddress: overrides.poolAddress ?? "TestPool111111111111111111111111111111111111",
+    confidence: overrides.confidence ?? 0.75,
+    reasoning: overrides.reasoning ?? "Test decision",
+    ...(overrides.positionId !== undefined && { positionId: overrides.positionId }),
   };
+  switch (overrides.action ?? "HOLD") {
+    case "ENTER":
+      return {
+        ...common,
+        action: "ENTER",
+        positionSizeUsd:
+          "positionSizeUsd" in overrides && overrides.positionSizeUsd !== undefined
+            ? overrides.positionSizeUsd
+            : 100,
+      };
+    case "REBALANCE":
+      return {
+        ...common,
+        action: "REBALANCE",
+        rebalanceParams:
+          "rebalanceParams" in overrides && overrides.rebalanceParams !== undefined
+            ? overrides.rebalanceParams
+            : { newLowerBinId: 4980, newUpperBinId: 5020, slippageBps: 50 },
+      };
+    case "EXIT":
+      return { ...common, action: "EXIT" };
+    case "HOLD":
+      return { ...common, action: "HOLD" };
+  }
 }
 
 function makeContext(
@@ -95,7 +118,7 @@ describe("RiskEngine", () => {
 
   describe("drawdown gate", () => {
     it("pauses ENTER on deep drawdown", () => {
-      const decision = makeDecision({ action: "ENTER", confidence: 0.8 });
+      const decision = makeDecision({ action: "ENTER", confidence: 0.8, positionSizeUsd: 100 });
       const result = evaluateRisk(
         riskConfig,
         decision,

@@ -17,6 +17,7 @@ function makeContext(): AgentRuntimeContext {
       poolAddress: "Pool111111111111111111111111111111111111111",
       confidence: 0.8,
       reasoning: "test decision",
+      positionSizeUsd: 1_000,
     } satisfies AgentDecision,
   } as AgentRuntimeContext;
 }

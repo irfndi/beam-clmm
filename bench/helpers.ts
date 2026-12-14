@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { vi } from "vitest";
-import type { PoolState, BinArray, AgentDecision } from "../engine/types.js";
+import type { PoolState, BinArray } from "../engine/types.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { AppConfig } from "../engine/config-service.js";
 
@@ -38,18 +38,6 @@ export function makeBinArray(activeBinId = 5000, halfWidth = 20): BinArray {
     upperBinId: activeBinId + halfWidth - 1,
     bins,
     activeBinId,
-  };
-}
-
-// ─── Decision ────────────────────────────────────────────────────────────────
-
-export function makeDecision(overrides: Partial<AgentDecision> = {}): AgentDecision {
-  return {
-    action: "HOLD",
-    poolAddress: "TestPool111111111111111111111111111111111111",
-    confidence: 0.75,
-    reasoning: "Test decision",
-    ...overrides,
   };
 }
 

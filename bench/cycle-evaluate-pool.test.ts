@@ -3,6 +3,7 @@ import { evaluateReplayPool, replayEntryGateInput } from "../engine/cycle/evalua
 import { evaluateEntryGates, type EntryGateCode } from "../engine/entry-gates.js";
 import { evaluateRisk } from "../engine/risk-service.js";
 import type { PoolMetrics, PoolState, Position } from "../engine/types.js";
+import { enterSizeUsd } from "../engine/types.js";
 import type { ReplayEvaluationInput } from "../engine/cycle/evaluate-pool.js";
 
 const metrics: PoolMetrics = {
@@ -604,7 +605,7 @@ describe("evaluateReplayPool", () => {
 
     // 1% of $150k TVL = $1,500 headroom beats the 40% portfolio cap ($4,000).
     expect(result.decision.action).toBe("ENTER");
-    expect(result.decision.positionSizeUsd).toBe(1_500);
+    expect(enterSizeUsd(result.decision)).toBe(1_500);
   });
 });
 
@@ -736,6 +737,6 @@ describe("replay/live ENTER gate parity", () => {
 
     expect(shared.approved).toBe(true);
     expect(result.decision.action).toBe("ENTER");
-    expect(result.decision.positionSizeUsd).toBe(shared.positionSizeUsd);
+    expect(enterSizeUsd(result.decision)).toBe(shared.positionSizeUsd);
   });
 });

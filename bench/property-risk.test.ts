@@ -16,6 +16,24 @@ const baseConfig: RiskConfig = {
   maxObservedPriceRangePct: 30,
 };
 
+function fuzzDecision(action: ActionType, confidence: number, sizeUsd = 100): AgentDecision {
+  const common = { poolAddress: POOL, confidence, reasoning: "fuzz" };
+  switch (action) {
+    case "ENTER":
+      return { ...common, action, positionSizeUsd: sizeUsd };
+    case "REBALANCE":
+      return {
+        ...common,
+        action,
+        rebalanceParams: { newLowerBinId: 4990, newUpperBinId: 5010, slippageBps: 50 },
+      };
+    case "EXIT":
+      return { ...common, action };
+    case "HOLD":
+      return { ...common, action };
+  }
+}
+
 function makePosition(overrides: Partial<Position> = {}): Position {
   return {
     id: "pos-1",
@@ -98,13 +116,7 @@ describe("property: confidence gate", () => {
         // confidence ∈ [0, 0.999·threshold) ⊂ [0, threshold) — strictly below.
         const confidence = threshold * 0.999 * (1 - frac);
         const config = { ...baseConfig, confidenceThreshold: threshold };
-        const decision: AgentDecision = {
-          action,
-          poolAddress: POOL,
-          confidence,
-          reasoning: "fuzz",
-          ...(action === "ENTER" && { positionSizeUsd: 100 }),
-        };
+        const decision = fuzzDecision(action, confidence);
         const result = evaluateRisk(config, decision, {
           openPositions: [],
           portfolioValueUsd: 10_000,
@@ -131,13 +143,7 @@ describe("property: confidence gate", () => {
         // confidence ∈ [threshold, 1] — at or above the gate.
         const confidence = threshold + (1 - threshold) * frac;
         const config = { ...baseConfig, confidenceThreshold: threshold };
-        const decision: AgentDecision = {
-          action,
-          poolAddress: POOL,
-          confidence,
-          reasoning: "fuzz",
-          ...(action === "ENTER" && { positionSizeUsd: 100 }),
-        };
+        const decision = fuzzDecision(action, confidence);
         // Fixed PASSING context: no drawdown, no positions, ENTER size (100)
         // well inside the 30% per-pool cap of a $10k portfolio. With every
         // other gate satisfied, confidence alone must never cause rejection.
@@ -164,16 +170,7 @@ describe("property: confidence above 1 is malformed for non-EXIT", () => {
     });
     fc.assert(
       fc.property(arb, (v) => {
-        const decision: AgentDecision = {
-          action: v.action,
-          poolAddress: POOL,
-          confidence: v.confidence,
-          reasoning: "fuzz domain",
-          ...(v.action === "ENTER" && { positionSizeUsd: 100 }),
-          ...(v.action === "REBALANCE" && {
-            rebalanceParams: { newLowerBinId: 4990, newUpperBinId: 5010, slippageBps: 50 },
-          }),
-        };
+        const decision = fuzzDecision(v.action, v.confidence);
         const result = evaluateRisk(baseConfig, decision, {
           openPositions: [],
           portfolioValueUsd: 10_000,
@@ -218,16 +215,7 @@ describe("property: approval is monotonic in confidence", () => {
           recentPnlUsd: v.recentPnlUsd,
           poolAddress: POOL,
         };
-        const decisionLo: AgentDecision = {
-          action: v.action,
-          poolAddress: POOL,
-          confidence: lo,
-          reasoning: "fuzz",
-          ...(v.action === "ENTER" && { positionSizeUsd: v.sizeUsd }),
-          ...(v.action === "REBALANCE" && {
-            rebalanceParams: { newLowerBinId: 4990, newUpperBinId: 5010, slippageBps: 50 },
-          }),
-        };
+        const decisionLo = fuzzDecision(v.action, lo, v.sizeUsd);
         const decisionHi: AgentDecision = { ...decisionLo, confidence: hi };
 
         const rLo = evaluateRisk(config, decisionLo, ctx);

@@ -160,7 +160,14 @@ export interface PoolState {
    * and the fee/IL ratio are only meaningful for non-heuristic stats; gates
    * skip them when heuristic.
    */
-  statsSource?: "datapi" | "krystal" | "defillama" | "dexscreener" | "geckoterminal" | "heuristic" | undefined;
+  statsSource?:
+    | "datapi"
+    | "krystal"
+    | "defillama"
+    | "dexscreener"
+    | "geckoterminal"
+    | "heuristic"
+    | undefined;
   /**
    * 24h drawdown % (negative) from the Krystal LP explorer — the challenge
    * strategy's risk term (IL proxy). Only set when statsSource is "krystal".
@@ -252,7 +259,14 @@ export interface PoolSnapshot {
    // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
    * was never recorded is treated as fabricated (`heuristic`), NOT datapi.
    */
-  statsSource?: "datapi" | "krystal" | "defillama" | "dexscreener" | "geckoterminal" | "heuristic" | undefined;
+  statsSource?:
+    | "datapi"
+    | "krystal"
+    | "defillama"
+    | "dexscreener"
+    | "geckoterminal"
+    | "heuristic"
+    | undefined;
   /**
    * Krystal 24h drawdown (negative = down), persisted at capture time so a
    * backtest can replay the live rotation's drawdown exit without
@@ -374,13 +388,10 @@ export interface RebalanceParams {
   slippageBps: number;
 }
 
-export interface AgentDecision {
-  action: ActionType;
+interface AgentDecisionBase {
   poolAddress: string;
   confidence: number;
   reasoning: string;
-  rebalanceParams?: RebalanceParams;
-  positionSizeUsd?: number;
   /**
    * Identity of the position this decision targets (live: the on-chain
    * position pubkey; paper: the synthetic `paper-…` id). Undefined for
@@ -392,11 +403,61 @@ export interface AgentDecision {
   positionId?: string | undefined;
 }
 
+export interface HoldDecision extends AgentDecisionBase {
+  action: "HOLD";
+}
+
+export interface EnterDecision extends AgentDecisionBase {
+  action: "ENTER";
+  /** Entry size in USD. Required: construction sites must size the entry
+   *  (execution sizing computes it upstream, never as a fallback here). */
+  positionSizeUsd: number;
+}
+
+export interface RebalanceDecision extends AgentDecisionBase {
+  action: "REBALANCE";
+  rebalanceParams: RebalanceParams;
+}
+
+export interface ExitDecision extends AgentDecisionBase {
+  action: "EXIT";
+}
+
+export type AgentDecision = HoldDecision | EnterDecision | RebalanceDecision | ExitDecision;
+
+/** Position this decision targets, when it targets one (all verbs). */
+export function decisionPositionId(decision: AgentDecision): string | undefined {
+  return decision.positionId;
+}
+
+/** Entry size for ENTER decisions; undefined for every other verb. */
+export function enterSizeUsd(decision: AgentDecision): number | undefined {
+  return decision.action === "ENTER" ? decision.positionSizeUsd : undefined;
+}
+
+/** Rebalance range for REBALANCE decisions; undefined otherwise. */
+export function rebalanceParamsOf(decision: AgentDecision): RebalanceParams | undefined {
+  return decision.action === "REBALANCE" ? decision.rebalanceParams : undefined;
+}
+
 // ─── Agent Proposals ───────────────────────────────────────────────────────────
 
 export type AgentProposalMode = "veto" | "suggest" | "supervised" | "full";
 
-export interface AgentProposal extends AgentDecision {
+/**
+ * Untrusted agent ingress, deliberately NOT the AgentDecision union: fields
+ * stay flat/optional here and `evaluateAgentProposal` gates validate them
+ * before a per-variant AgentDecision is built. Schema required-ness does not
+ * change with the union (proposal-schema.ts untouched).
+ */
+export interface AgentProposal {
+  action: ActionType;
+  poolAddress: string;
+  confidence: number;
+  reasoning: string;
+  rebalanceParams?: RebalanceParams;
+  positionSizeUsd?: number;
+  positionId?: string | undefined;
   readonly proposalId: string;
   readonly proposedAt: number;
   readonly expiresAt: number;

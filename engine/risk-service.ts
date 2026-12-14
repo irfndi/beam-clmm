@@ -8,6 +8,7 @@ import type {
   ProposalValidationResult,
   RebalanceParams,
 } from "./types.js";
+import { enterSizeUsd, rebalanceParamsOf } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 
@@ -139,7 +140,7 @@ function gatePositionSize(
   riskConfig: RiskConfig,
   minEntrySizeUsd: number,
 ): RiskResult | null {
-  if (decision.action !== "ENTER" || decision.positionSizeUsd === undefined) return null;
+  if (decision.action !== "ENTER") return null;
   if (decision.positionSizeUsd < minEntrySizeUsd) {
     return {
       approved: false,
@@ -193,7 +194,7 @@ function gateRebalance(
   ctx: RiskContext,
   riskConfig: RiskConfig,
 ): RiskResult | null {
-  if (decision.action !== "REBALANCE" || !decision.rebalanceParams) return null;
+  if (decision.action !== "REBALANCE") return null;
   const { newLowerBinId, newUpperBinId } = decision.rebalanceParams;
   if (newUpperBinId <= newLowerBinId) {
     return { approved: false, reason: "Invalid rebalance range: upperBinId must be > lowerBinId" };
@@ -286,15 +287,16 @@ function proposalGatePromotion(proposal: AgentProposal): ProposalValidationResul
 
 function preservesOriginalDecision(proposal: AgentProposal, ctx: RiskContext): boolean {
   const original = ctx.originalDecision;
+  if (original === undefined) return false;
+  const originalRebalance = rebalanceParamsOf(original);
   return (
-    original !== undefined &&
     proposal.action === original.action &&
     Math.abs(proposal.confidence - original.confidence) < 0.005 &&
     (proposal.positionSizeUsd === undefined ||
-      proposal.positionSizeUsd === original.positionSizeUsd) &&
+      proposal.positionSizeUsd === enterSizeUsd(original)) &&
     (proposal.rebalanceParams === undefined ||
-      (original.rebalanceParams !== undefined &&
-        rebalanceParamsEqual(proposal.rebalanceParams, original.rebalanceParams)))
+      (originalRebalance !== undefined &&
+        rebalanceParamsEqual(proposal.rebalanceParams, originalRebalance)))
   );
 }
 
@@ -478,6 +480,39 @@ function validateEarlyProposalGates(
   );
 }
 
+/**
+ * Build the per-variant decision from a validated proposal. Size belongs to
+ * ENTER and range params to REBALANCE — stray fields on other verbs are
+ * dropped (an EXIT carrying a stale deposit size is a lie in the audit log).
+ * Returns null only when the verb's required field is absent, which the
+ * early gates have already rejected; the caller maps null to invalid.
+ */
+function toAgentDecision(
+  proposal: AgentProposal,
+  confidence: number,
+  positionSizeUsd: number | undefined,
+  positionId: string | undefined,
+): AgentDecision | null {
+  const base = {
+    poolAddress: proposal.poolAddress,
+    confidence,
+    reasoning: proposal.reasoning,
+    ...(positionId !== undefined && { positionId }),
+  };
+  switch (proposal.action) {
+    case "ENTER":
+      return positionSizeUsd === undefined ? null : { ...base, action: "ENTER", positionSizeUsd };
+    case "REBALANCE":
+      return proposal.rebalanceParams === undefined
+        ? null
+        : { ...base, action: "REBALANCE", rebalanceParams: proposal.rebalanceParams };
+    case "EXIT":
+      return { ...base, action: "EXIT" };
+    case "HOLD":
+      return { ...base, action: "HOLD" };
+  }
+}
+
 export function evaluateAgentProposal(
   proposal: AgentProposal,
   ctx: RiskContext,
@@ -500,15 +535,17 @@ export function evaluateAgentProposal(
   const posRes = resolveProposalPositionId(proposal, ctx);
   if ("error" in posRes) return { valid: false, reason: posRes.error };
 
-  const adjustedDecision: AgentDecision = {
-    action: proposal.action,
-    poolAddress: proposal.poolAddress,
-    confidence: preserves && original ? original.confidence : proposal.confidence,
-    reasoning: proposal.reasoning,
-    ...(adjustedPositionSizeUsd !== undefined && { positionSizeUsd: adjustedPositionSizeUsd }),
-    ...(proposal.rebalanceParams !== undefined && { rebalanceParams: proposal.rebalanceParams }),
-    ...(posRes.positionId !== undefined && { positionId: posRes.positionId }),
-  };
+  const adjustedDecision = toAgentDecision(
+    proposal,
+    preserves && original ? original.confidence : proposal.confidence,
+    adjustedPositionSizeUsd,
+    posRes.positionId,
+  );
+  if (adjustedDecision === null) {
+    // Unreachable: the early gates already rejected ENTER-without-size and
+    // REBALANCE-without-params. Kept as a guard so the union build stays total.
+    return { valid: false, reason: "Proposal is missing fields its action requires" };
+  }
 
   return {
     valid: true,

@@ -14,6 +14,7 @@ function makeContext(): AgentRuntimeContext {
       poolAddress: "Pool111111111111111111111111111111111111111",
       confidence: 0.8,
       reasoning: "test decision",
+      positionSizeUsd: 1_000,
     } satisfies AgentDecision,
     // SAFETY: The controlled test fixture establishes the asserted shape at this boundary, and the surrounding test consumes only that documented invariant.
   } as unknown as AgentRuntimeContext;

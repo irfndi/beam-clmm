@@ -13,6 +13,7 @@
  */
 
 import type { AgentDecision, PoolMetrics, PoolState } from "./types.js";
+import { enterSizeUsd } from "./types.js";
 import type { AppConfig } from "./config-service.js";
 import type { PositionRecord } from "./db-service.js";
 import { buildDecisionJournalRecord, type DecisionJournalRecord } from "./decision-journal.js";
@@ -165,7 +166,7 @@ export function runDecisionShadow(input: ShadowInput): ShadowOutput {
       action: input.legacyDecision.action,
       confidence: input.legacyDecision.confidence,
       reasoning: input.legacyDecision.reasoning,
-      positionSizeUsd: input.legacyDecision.positionSizeUsd ?? null,
+      positionSizeUsd: enterSizeUsd(input.legacyDecision) ?? null,
     },
   });
 

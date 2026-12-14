@@ -2,6 +2,7 @@
 import { Effect, Layer } from "effect";
 import type { AppConfig } from "./config-service.js";
 import type { AgentDecision, ActionType } from "./types.js";
+import { decisionPositionId, enterSizeUsd, rebalanceParamsOf } from "./types.js";
 import type { AgentApi } from "./services.js";
 import { AgentService } from "./services.js";
 import { underlyingErrorMessage } from "./errors.js";
@@ -233,12 +234,12 @@ Respond with JSON only:
 export function buildProposalPrompt(decision: AgentDecision, ctx: AgentRuntimeContext): string {
   const { pool, metrics } = ctx;
   const { warningsBlock, decisionsBlock, positionBlock } = formatRuntimeContext(ctx);
+  const currentSize = enterSizeUsd(decision);
+  const currentRange = rebalanceParamsOf(decision);
   const currentParamsBlock = [
-    decision.positionSizeUsd !== undefined
-      ? `Position Size: $${decision.positionSizeUsd.toFixed(0)}`
-      : null,
-    decision.rebalanceParams !== undefined
-      ? `Bin Range: ${decision.rebalanceParams.newLowerBinId} to ${decision.rebalanceParams.newUpperBinId}`
+    currentSize !== undefined ? `Position Size: $${currentSize.toFixed(0)}` : null,
+    currentRange !== undefined
+      ? `Bin Range: ${currentRange.newLowerBinId} to ${currentRange.newUpperBinId}`
       : null,
   ]
     .filter((line): line is string => line !== null)
@@ -291,7 +292,7 @@ RECENT DECISIONS:
 ${decisionsBlock}
 
 Respond with JSON only (replace the example action and confidence with your proposal; allowed actions: ${allowedActionsText}, confidence must be a number between 0.0 and 1.0):
-{"action": "${decision.action}", "poolAddress": "${pool.address}", "confidence": ${decision.confidence}, "positionSizeUsd": ${decision.positionSizeUsd ?? 100}, "rebalanceParams": {"lowerBinId": ${decision.rebalanceParams?.newLowerBinId ?? 100}, "upperBinId": ${decision.rebalanceParams?.newUpperBinId ?? 110}}, "reasoning": "..."}
+{"action": "${decision.action}", "poolAddress": "${pool.address}", "confidence": ${decision.confidence}, "positionSizeUsd": ${enterSizeUsd(decision) ?? 100}, "rebalanceParams": {"lowerBinId": ${rebalanceParamsOf(decision)?.newLowerBinId ?? 100}, "upperBinId": ${rebalanceParamsOf(decision)?.newUpperBinId ?? 110}}, "reasoning": "..."}
 `;
 }
 
@@ -355,14 +356,23 @@ export function validateOverride(
   const hasChange = newAction !== original.action || newConfidence !== original.confidence;
   if (!hasChange) return null;
 
-  return {
-    ...original,
-    action: newAction,
-    confidence: newConfidence,
-    reasoning:
-      parsed.reasoning?.trim() ||
-      `[agent-overlay] adjusted to ${newAction} (${newConfidence.toFixed(2)})`,
-  };
+  const reasoning =
+    parsed.reasoning?.trim() ||
+    `[agent-overlay] adjusted to ${newAction} (${newConfidence.toFixed(2)})`;
+  // newAction is HOLD (veto, or already HOLD) or original.action (echoed).
+  // A vetoed HOLD drops the verb's executable fields (stale size/range on a
+  // HOLD would be a lie); an echoed verb keeps its own fields via spread.
+  if (newAction === "HOLD") {
+    const positionId = decisionPositionId(original);
+    return {
+      action: "HOLD",
+      poolAddress: original.poolAddress,
+      confidence: newConfidence,
+      reasoning,
+      ...(positionId !== undefined && { positionId }),
+    };
+  }
+  return { ...original, confidence: newConfidence, reasoning };
 }
 
 export function selectTransport(
