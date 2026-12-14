@@ -2,6 +2,7 @@ import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { AgentStateService, type EnqueueProposalResult } from "./services.js";
 import type { AgentPolicySnapshot, AgentProposal } from "./types.js";
+import { proposalRetentionDeadline } from "./types.js";
 
 const logger = createLogger("AgentStateService");
 
@@ -93,6 +94,7 @@ export interface AgentStateMutableResult {
   readonly setPendingProposals: (proposals: ReadonlyArray<AgentProposal>) => void;
   readonly enqueueProposal: (proposal: AgentProposal) => EnqueueProposalResult;
   readonly dequeueProposals: (ids: ReadonlyArray<string>) => void;
+  readonly markProposalExecuted: (id: string) => void;
   readonly approveProposal: (id: string) => void;
   readonly rejectProposal: (id: string) => void;
 }
@@ -124,12 +126,16 @@ export function AgentStateMutable(options: AgentStateMutableOptions = {}): Agent
   };
 
   const prunePendingProposals = (now: number): ReadonlyArray<AgentProposal> => {
-    return snapshot.pendingProposals.filter(
-      (proposal) =>
-        proposal.expiresAt >= now &&
-        proposal.status !== "rejected" &&
-        proposal.status !== "executed",
-    );
+    return snapshot.pendingProposals.filter((proposal) => {
+      if (proposal.status === "rejected") return false;
+      // Approved rows get a retention grace so a late human approval is not
+      // silently discarded at expiresAt (#19); executed rows are retained
+      // for audit until the same deadline, then pruned like pending expiry.
+      if (proposal.status === "approved" || proposal.status === "executed") {
+        return now <= proposalRetentionDeadline(proposal);
+      }
+      return proposal.expiresAt >= now;
+    });
   };
 
   const prune = (now: number): void => {
@@ -195,6 +201,8 @@ export function AgentStateMutable(options: AgentStateMutableOptions = {}): Agent
     });
   };
 
+  const markProposalExecuted = (id: string): void => updateProposalStatus(id, "executed");
+
   const approveProposal = (id: string): void => updateProposalStatus(id, "approved");
   const rejectProposal = (id: string): void => updateProposalStatus(id, "rejected");
 
@@ -225,6 +233,11 @@ export function AgentStateMutable(options: AgentStateMutableOptions = {}): Agent
         dequeueProposals(proposalIds);
         prune(Date.now());
       }),
+    markProposalExecuted: (proposalId) =>
+      Effect.sync(() => {
+        markProposalExecuted(proposalId);
+        prune(Date.now());
+      }),
     approveProposal: (proposalId) =>
       Effect.sync(() => {
         approveProposal(proposalId);
@@ -244,6 +257,7 @@ export function AgentStateMutable(options: AgentStateMutableOptions = {}): Agent
     setPendingProposals,
     enqueueProposal,
     dequeueProposals,
+    markProposalExecuted,
     approveProposal,
     rejectProposal,
   };

@@ -235,9 +235,17 @@ function recordScan(
         case "observing":
         case "eligible":
           return recordHealthyScan(candidate, observedAt, policy);
+        case "rejected":
+          // The hard failure cleared (e.g. token removed from the blacklist):
+          // re-enter observation from scratch instead of stranding the row.
+          return updateSeen(candidate, observedAt, {
+            state: "discovered",
+            healthyScanCount: 0,
+            eligibleAt: null,
+            rejectionReason: null,
+          });
         case "entered":
         case "cooling_down":
-        case "rejected":
           return updateSeen(candidate, observedAt, {});
       }
   }

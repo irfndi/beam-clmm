@@ -864,6 +864,28 @@ describe("finalizeAppliedProposal", () => {
     expect(dequeued).toEqual([["p-1"]]);
   });
 
+  it("marks the proposal executed (not dequeued) after successful execution when supported (#19)", async () => {
+    const executed: string[] = [];
+    const dequeued: string[][] = [];
+    const agentState = {
+      dequeueProposals: (ids: ReadonlyArray<string>) => {
+        dequeued.push([...ids]);
+        return Effect.void;
+      },
+      markProposalExecuted: (id: string) => {
+        executed.push(id);
+        return Effect.void;
+      },
+    };
+    await Effect.runPromise(finalizeAppliedProposal(agentState, "p-1", true, "ENTER"));
+    expect(executed).toEqual(["p-1"]);
+    expect(dequeued).toEqual([]);
+    // Applied HOLD still dequeues (nothing executed).
+    await Effect.runPromise(finalizeAppliedProposal(agentState, "p-2", false, "HOLD"));
+    expect(executed).toEqual(["p-1"]);
+    expect(dequeued).toEqual([["p-2"]]);
+  });
+
   it("dequeues an applied HOLD proposal even though nothing executed", async () => {
     const { agentState, dequeued } = makeAgentState();
     await Effect.runPromise(finalizeAppliedProposal(agentState, "p-1", false, "HOLD"));
