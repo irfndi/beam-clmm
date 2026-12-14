@@ -6,6 +6,12 @@ const data = `${root}/.data/multichain`;
 // `pm2 jlist`). Preferred: `pm2 delete --all; env -i PATH=$PATH HOME=$HOME pm2 start pm2.ecosystem.config.cjs`.
 // The BEAM_PM2_* shadows + scripts/beam-pm2.sh generic re-pin guard the
 // pinned keys when --update-env is accidentally used.
+// BR-9 shadow fast-tick (PR-B, default-off): to observe would-exits without
+// executing, pin in one profile's env (plus BEAM_PM2_* shadows):
+//   FAST_TICK_INTERVAL_MS=30000, FAST_EXIT_MODE=shadow
+// (FULL_SCAN_INTERVAL_MS optionally splits the full-scan cadence from
+// SCAN_INTERVAL_MS). Watch logs/engine.log for "Fast-tick shadow would-exit"
+// before any execution promotion (PR-C).
 // Verified on-chain Uniswap v3 Base WETH/USDC pools (factory getPool 2026-09-06).
 const LIVE_WATCHLIST = [
   "0xd0b53D9277642d899DF5C87A3966A349A798F224", // 0.05%
