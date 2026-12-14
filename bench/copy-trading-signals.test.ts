@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { applyCopySignalBoost, parseCopySignalPayload } from "../engine/copy-trading-signals.js";
+import { describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
+import {
+  applyCopySignalBoost,
+  CopySignalLive,
+  parseCopySignalPayload,
+} from "../engine/copy-trading-signals.js";
+import { CopySignalService } from "../engine/services.js";
+import { ConfigService } from "../engine/config-service.js";
+import { defaultAppConfig } from "./helpers.js";
 import type { AgentDecision } from "../engine/types.js";
 
 const wallet = "11111111111111111111111111111111";
@@ -64,4 +72,41 @@ describe("copy-trading signals", () => {
     });
     expect(result).toEqual(baseDecision("HOLD"));
   });
+});
+
+describe("CopySignalLive negative cache", () => {
+  it("does not refetch a failing feed for every pool within the negative-cache window", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls += 1;
+      return new Response("down", { status: 503 });
+    });
+    try {
+      const config = Layer.succeed(ConfigService, {
+        ...defaultAppConfig(),
+        copySignalsEnabled: true,
+        copySignalsEndpoint: "https://signals.example/feed",
+        copySignalWallets: [wallet],
+      });
+      const layer = Layer.provide(CopySignalLive, config);
+      const program = Effect.gen(function* () {
+        const svc = yield* CopySignalService;
+        const first = yield* svc.getBoost("pool", 1_000_000);
+        const callsAfterFirst = calls;
+        const second = yield* svc.getBoost("pool", 1_010_000);
+        return { first, second, callsAfterFirst };
+      });
+      const { first, second, callsAfterFirst } = await Effect.runPromise(
+        program.pipe(Effect.provide(layer)),
+      );
+      expect(first.boost).toBe(0);
+      expect(second.boost).toBe(0);
+      expect(callsAfterFirst).toBeGreaterThan(0);
+      // The second call (10s later, inside the 60s negative window) must not
+      // trigger another fetch burst.
+      expect(calls).toBe(callsAfterFirst);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 20_000);
 });

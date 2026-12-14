@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   parseGeckoPoolStats,
   enrichPoolFromGecko,
@@ -357,5 +357,85 @@ describe("prefetchGeckoPools", () => {
     const second = await prefetchGeckoPools(addrs, { fetchImpl: counting });
     expect(second.requests).toBe(0);
     expect(calls).toBe(0);
+  });
+});
+
+// ─── Keyed lanes (provider pooling) ───────────────────────────────────────────
+
+describe("GeckoTerminal keyed lanes", () => {
+  beforeEach(() => {
+    clearGeckoCache();
+    setGeckoRequestIntervalMsForTests(0);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    clearGeckoCache();
+  });
+
+  const address = (i: number): string => `0x${i.toString(16).padStart(40, "0")}`;
+
+  function poolPayload(addr: string) {
+    return {
+      data: {
+        attributes: {
+          address: addr,
+          volume_usd: { h24: "1000" },
+          reserve_in_usd: "50000",
+          pool_fee_percentage: null,
+          base_token_price_usd: "1.0",
+          quote_token_price_usd: "2500",
+        },
+      },
+    };
+  }
+
+  it("sends the pro API key header on a pro-host lane and keeps it out of the URL", async () => {
+    vi.stubEnv("GECKO_TERMINAL_API_URLS", "https://pro-api.coingecko.com/api/v3/onchain");
+    vi.stubEnv("GECKO_API_KEYS", "pro-secret");
+    const seen: Array<{ url: string; headers: unknown }> = [];
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      seen.push({ url, headers: init?.headers });
+      return Response.json(poolPayload(address(51)));
+    };
+    const stats = await getGeckoPoolStats(address(51), {
+      baseFeeRate: 0.0025,
+      fetchImpl,
+    });
+    expect(stats).not.toBeNull();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toContain("pro-api.coingecko.com/api/v3/onchain");
+    expect(seen[0]!.url).not.toContain("pro-secret");
+    expect(seen[0]!.headers).toEqual({ "x-cg-pro-api-key": "pro-secret" });
+  });
+
+  it("retries the same chunk on the next lane after a 429", async () => {
+    vi.stubEnv(
+      "GECKO_TERMINAL_API_URLS",
+      "https://lane-a.example/api/v2,https://lane-b.example/api/v2",
+    );
+    vi.stubEnv("GECKO_API_KEYS", "");
+    const addrs = [address(61), address(62)];
+    const seenHosts: string[] = [];
+    const fetchImpl = async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      seenHosts.push(url);
+      if (url.startsWith("https://lane-a.example/")) {
+        return new Response("slow down", { status: 429 });
+      }
+      return Response.json({
+        data: addrs.map((a) => ({
+          id: `base_${a}`,
+          attributes: poolPayload(a).data.attributes,
+        })),
+      });
+    };
+    const result = await prefetchGeckoPools(addrs, { fetchImpl });
+    expect(result.requests).toBe(2);
+    expect(result.cached).toBe(2);
+    expect(seenHosts[0]).toContain("lane-a.example");
+    expect(seenHosts[1]).toContain("lane-b.example");
+    // Lane A is cooling down but lane B is not, so the module is not fully stood down.
+    expect(isGeckoRateLimited()).toBe(false);
   });
 });

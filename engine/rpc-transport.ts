@@ -32,16 +32,20 @@ export function dedupeRpcUrls(urls: ReadonlyArray<string>): string[] {
   return out;
 }
 
+/** Parse a comma-separated endpoint/key list env value: trimmed, non-empty,
+ *  deduped preserving first occurrence. Shared by the stats-provider pools
+ *  (Krystal bases, DefiLlama endpoints, GeckoTerminal lanes). */
+export function splitEndpointList(raw: string | undefined): string[] {
+  if (raw === undefined) return [];
+  return dedupeRpcUrls(raw.split(","));
+}
+
 /** Ordered endpoint pool from resolved config (plural list wins, then the
  *  compat singular fields), deduped preserving first occurrence. */
 export function rpcUrlsFromConfig(
   config: Pick<AppConfig, "rpcUrl" | "rpcFallbackUrls" | "rpcUrls">,
 ): string[] {
-  return dedupeRpcUrls([
-    ...(config.rpcUrls ?? []),
-    config.rpcUrl,
-    ...config.rpcFallbackUrls,
-  ]);
+  return dedupeRpcUrls([...(config.rpcUrls ?? []), config.rpcUrl, ...config.rpcFallbackUrls]);
 }
 
 export function buildRpcTransport(urls: ReadonlyArray<string>, retryCount?: number) {

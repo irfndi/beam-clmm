@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearKrystalCache,
   enrichPoolFromKrystal,
@@ -54,6 +54,43 @@ describe("Krystal universe fetch backoff (BR)", () => {
     expect((await fetchKrystalUniverse(failing)).size).toBe(0);
     expect((await fetchKrystalUniverse(failing)).size).toBe(0);
     expect(calls).toBe(1);
+  });
+
+  it("fails over to the next base URL when the primary rejects", async () => {
+    vi.stubEnv("KRYSTAL_API_URLS", "");
+    vi.stubEnv("KRYSTAL_API_URL", "");
+    try {
+      const seen: string[] = [];
+      const fetchImpl = async (input: string | URL | Request) => {
+        const url =
+          input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+        seen.push(url);
+        if (url.startsWith("https://primary.example/")) {
+          return new Response("challenged", { status: 403 });
+        }
+        return Response.json({
+          result: [
+            {
+              poolAddress: "0xPool",
+              tvlUsd: 100,
+              stat24h: { volumeUsd: 10, feeUsd: 1, apr: 5 },
+              token0: { symbol: "A", address: "0xaaa" },
+              token1: { symbol: "B", address: "0xbbb" },
+            },
+          ],
+        });
+      };
+      const pools = await fetchKrystalUniverse({
+        baseUrls: ["https://primary.example", "https://secondary.example"],
+        fetchImpl,
+      });
+      expect(pools.size).toBe(1);
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toContain("primary.example");
+      expect(seen[1]).toContain("secondary.example");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

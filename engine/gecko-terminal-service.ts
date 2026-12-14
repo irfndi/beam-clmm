@@ -4,6 +4,7 @@ import { createLogger } from "./logger.js";
 import { GeckoTerminalService } from "./services.js";
 import type { PoolState } from "./types.js";
 import { GECKO_NETWORK_SLUG } from "./chain-registry.js";
+import { dedupeRpcUrls, splitEndpointList } from "./rpc-transport.js";
 
 /**
  * GeckoTerminal secondary pool-stats source. Sits between the Meteora Data API
@@ -58,10 +59,16 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // cannot absorb.
 
 const DEFAULT_REQUEST_INTERVAL_MS = 2_100;
-// Absolute timestamp of the next slot a request may occupy. Reserved
-// synchronously (before any await) so concurrent callers cannot all pass the
-// pacing check at once and burst past the keyless rate limit.
-let nextGeckoRequestAt = 0;
+// Per-lane pacing/cooldown state (provider pooling): each lane (base URL +
+// optional API key) keeps its own next-slot timestamp and 429 stand-down, so
+// N keyed lanes pace at N× the keyless rate and one lane's 429 doesn't idle
+// the others. The slots are reserved synchronously (before any await) so
+// concurrent callers cannot all pass the pacing check at once.
+interface GeckoLaneState {
+  nextRequestAt: number;
+  rateLimitedUntil: number;
+}
+const laneStates = new Map<string, GeckoLaneState>();
 
 // ─── Batched reads (the fix for multi-agent 429s) ────────────────────────────
 // `/networks/{slug}/pools/multi/{a,b,c}` returns every requested pool in ONE
@@ -75,12 +82,11 @@ let nextGeckoRequestAt = 0;
 // agent spends exactly one.
 const GECKO_MAX_BATCH = 30; // hard API cap — do not exceed (400)
 
-// A 429 means the IP budget is already spent: every further request inside the
-// window only deepens the penalty, so the whole module stands down and the
-// caller falls through to the heuristic (honest `statsSource` tagging) instead
-// of retrying per pool.
+// A 429 means that lane's budget is spent: every further request inside the
+// window only deepens the penalty, so the lane stands down and the caller
+// falls through to another lane or the heuristic (honest `statsSource`
+// tagging) instead of retrying per pool.
 const RATE_LIMIT_COOLDOWN_MS = 60_000;
-let rateLimitedUntil = 0;
 
 // ─── Response cache (TTL) ────────────────────────────────────────────────
 // Krystal is primary (measured fees); gecko is fallback. Without a cache the
@@ -110,8 +116,7 @@ const geckoCache = new Map<string, { stats: GeckoRawStats | null; at: number }>(
 
 export function clearGeckoCache(): void {
   geckoCache.clear();
-  rateLimitedUntil = 0;
-  nextGeckoRequestAt = 0;
+  laneStates.clear();
 }
 
 /** TEST-ONLY: shorten the keyless pacing (0 disables it) so batching tests do
@@ -126,9 +131,79 @@ function currentRequestIntervalMs(): number {
   return pacingOverrideMs ?? DEFAULT_REQUEST_INTERVAL_MS;
 }
 
-/** True while the module is standing down after a 429. Exposed for tests. */
+/** One request lane: a base URL plus an optional API key (null = keyless). */
+interface GeckoLane {
+  readonly base: string;
+  readonly apiKey: string | null;
+}
+
+function cleanBase(raw: string): string {
+  return raw.trim().replace(/\/+$/, "");
+}
+
+/**
+ * Ordered lanes: explicit base override (single keyless lane, the test
+ * surface), else GECKO_TERMINAL_API_URLS bases paired by index with
+ * GECKO_API_KEYS (bases cycle when keys outnumber them), else the singular
+ * GECKO_TERMINAL_API_URL, else the keyless default. With no keys and a single
+ * base this is exactly the legacy single-lane behavior.
+ */
+function resolveLanes(overrideBase?: string): GeckoLane[] {
+  if (overrideBase !== undefined && overrideBase.trim().length > 0) {
+    return [{ base: cleanBase(overrideBase), apiKey: null }];
+  }
+  const bases = dedupeRpcUrls([
+    ...splitEndpointList(process.env.GECKO_TERMINAL_API_URLS),
+    ...(process.env.GECKO_TERMINAL_API_URL !== undefined
+      ? [process.env.GECKO_TERMINAL_API_URL]
+      : []),
+  ])
+    .map(cleanBase)
+    .filter((base) => base.length > 0);
+  const baseList = bases.length > 0 ? bases : [DEFAULT_BASE_URL];
+  const keys = splitEndpointList(process.env.GECKO_API_KEYS);
+  if (keys.length === 0) return baseList.map((base) => ({ base, apiKey: null }));
+  return keys.map((apiKey, i) => ({ base: baseList[i % baseList.length]!, apiKey }));
+}
+
+function laneState(lane: GeckoLane): GeckoLaneState {
+  const id = `${lane.base}\n${lane.apiKey ?? ""}`;
+  let state = laneStates.get(id);
+  if (state === undefined) {
+    state = { nextRequestAt: 0, rateLimitedUntil: 0 };
+    laneStates.set(id, state);
+  }
+  return state;
+}
+
+/** True while EVERY resolved lane is standing down after a 429. Exposed for tests. */
 export function isGeckoRateLimited(now = Date.now()): boolean {
-  return now < rateLimitedUntil;
+  return resolveLanes().every((lane) => now < laneState(lane).rateLimitedUntil);
+}
+
+function firstAvailableLane(lanes: ReadonlyArray<GeckoLane>): GeckoLane | null {
+  const now = Date.now();
+  return lanes.find((lane) => now >= laneState(lane).rateLimitedUntil) ?? null;
+}
+
+/**
+ * Auth header for a keyed lane, selected by host per CoinGecko's published
+ * schemes: demo keys (`api.coingecko.com/api/v3/onchain`) authenticate with
+ * `x-cg-demo-api-key`; pro keys (`pro-api.coingecko.com/api/v3/onchain` — the
+ * paid GeckoTerminal successor) with `x-cg-pro-api-key`. The public
+ * api.geckoterminal.com endpoint ignores keys. Keys never appear in URLs or
+ * logs.
+ */
+function laneHeaders(lane: GeckoLane): RequestInit["headers"] | undefined {
+  if (lane.apiKey === null) return undefined;
+  let host = "";
+  try {
+    host = new URL(lane.base).hostname;
+  } catch {
+    host = "";
+  }
+  const header = host === "api.coingecko.com" ? "x-cg-demo-api-key" : "x-cg-pro-api-key";
+  return { [header]: lane.apiKey };
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -279,22 +354,16 @@ export function enrichPoolFromGecko(pool: PoolState, stats: GeckoPoolStats): Poo
 
 // ─── Fetcher (fail-through to the next source) ───────────────────────────────
 
-/** Reserve the next request slot (see the pacing constants above). Returns how
- *  long the caller must wait before issuing its request. */
-async function reserveRequestSlot(): Promise<void> {
+/** Reserve the next request slot on this lane (see the pacing constants
+ *  above). Returns how long the caller must wait before issuing its request. */
+async function reserveRequestSlot(lane: GeckoLane): Promise<void> {
+  const state = laneState(lane);
   const now = Date.now();
-  const delayMs = Math.max(0, nextGeckoRequestAt - now);
-  nextGeckoRequestAt = Math.max(now, nextGeckoRequestAt) + currentRequestIntervalMs();
+  const delayMs = Math.max(0, state.nextRequestAt - now);
+  state.nextRequestAt = Math.max(now, state.nextRequestAt) + currentRequestIntervalMs();
   if (delayMs > 0) {
     await sleep(delayMs);
   }
-}
-
-function resolveBaseUrl(override?: string): string {
-  const base = (override ?? process.env.GECKO_TERMINAL_API_URL ?? DEFAULT_BASE_URL)
-    .trim()
-    .replace(/\/+$/, "");
-  return base.length > 0 ? base : DEFAULT_BASE_URL;
 }
 
 function cacheRaw(poolAddress: string, stats: GeckoRawStats | null): void {
@@ -309,10 +378,10 @@ function readCache(
   return { hit: true, stats: cached.stats };
 }
 
-/** Mark a 429 and stand the module down for the cooldown window. */
-function enterRateLimitCooldown(): void {
-  rateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
-  logger.warn("GeckoTerminal rate limited — standing down until the keyless budget resets", {
+/** Mark a 429 on this lane and stand it down for the cooldown window. */
+function enterRateLimitCooldown(lane: GeckoLane): void {
+  laneState(lane).rateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+  logger.warn("GeckoTerminal rate limited — standing down until the budget resets", {
     cooldownMs: RATE_LIMIT_COOLDOWN_MS,
   });
 }
@@ -324,8 +393,8 @@ function enterRateLimitCooldown(): void {
  * (the safety net for total API outage). Logs ONE warning per failing fetch.
  *
  * `baseFeeRate` is the pool's binStep-derived base-fee fraction (the caller
- * computes `0.0025 + binStep / 1e4`); `baseUrl` overrides the endpoint
- * (env `GECKO_TERMINAL_API_URL` already resolved by the caller, else default).
+ * computes `0.0025 + binStep / 1e4`); `baseUrl` overrides the lane set with a
+ * single keyless lane (else env lanes — see resolveLanes).
  *
  * Prefer `prefetchGeckoPools` for a whole scan set: it fills this cache with a
  * single batched request, so the per-pool path here is only the cold miss.
@@ -346,18 +415,22 @@ export async function getGeckoPoolStats(
       return cached.stats === null ? null : deriveGeckoStats(cached.stats, options.baseFeeRate);
     }
   }
-  if (isGeckoRateLimited()) return null;
+  const lane = firstAvailableLane(resolveLanes(options.baseUrl));
+  if (lane === null) return null;
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const url = `${resolveBaseUrl(options.baseUrl)}/networks/${ACTIVE_GECKO_NETWORK_SLUG}/pools/${poolAddress}`;
+  const url = `${lane.base}/networks/${ACTIVE_GECKO_NETWORK_SLUG}/pools/${poolAddress}`;
 
-  await reserveRequestSlot();
+  await reserveRequestSlot(lane);
 
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const init: RequestInit = { signal: AbortSignal.timeout(timeoutMs) };
+    const headers = laneHeaders(lane);
+    if (headers !== undefined) init.headers = headers;
+    const res = await fetchImpl(url, init);
     if (res.status === 429) {
-      enterRateLimitCooldown();
+      enterRateLimitCooldown(lane);
       return null;
     }
     if (!res.ok) {
@@ -404,7 +477,8 @@ export async function getGeckoPoolStats(
  *
  * Never throws. Addresses already cached fresh are skipped. A chunk that fails
  * (429/5xx/timeout) leaves its addresses UNCACHED so a later cycle retries, and
- * a 429 stands the module down for `RATE_LIMIT_COOLDOWN_MS` first.
+ * a 429 stands that lane down for `RATE_LIMIT_COOLDOWN_MS` (remaining chunks
+ * fail over to the next available lane).
  */
 export async function prefetchGeckoPools(
   addresses: ReadonlyArray<string>,
@@ -418,21 +492,28 @@ export async function prefetchGeckoPools(
   const { seen, pending } = partitionUncached(addresses, options.bypassCache === true);
   const requested = addresses.length;
   if (pending.length === 0) return { requested, cached: seen.size, requests: 0 };
-  if (isGeckoRateLimited()) {
+  const lanes = resolveLanes(options.baseUrl);
+  if (firstAvailableLane(lanes) === null) {
     return { requested, cached: seen.size - pending.length, requests: 0 };
   }
 
   const deps: BatchDeps = {
     fetchImpl: options.fetchImpl ?? fetch,
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
-    base: resolveBaseUrl(options.baseUrl),
   };
   let requests = 0;
   for (let offset = 0; offset < pending.length; offset += GECKO_MAX_BATCH) {
-    if (isGeckoRateLimited()) break;
     const chunk = pending.slice(offset, offset + GECKO_MAX_BATCH);
-    requests += 1;
-    const outcome = await fetchBatchChunk(chunk, deps);
+    // A 429 stands this lane down; retry the SAME chunk on the next available
+    // lane, and only stop when every lane is cooling down.
+    let lane = firstAvailableLane(lanes);
+    let outcome: "ok" | "failed" | "rate_limited" = "failed";
+    while (lane !== null) {
+      requests += 1;
+      outcome = await fetchBatchChunk(chunk, deps, lane);
+      if (outcome !== "rate_limited") break;
+      lane = firstAvailableLane(lanes);
+    }
     if (outcome === "rate_limited") break;
   }
 
@@ -446,7 +527,6 @@ export async function prefetchGeckoPools(
 interface BatchDeps {
   readonly fetchImpl: FetchLike;
   readonly timeoutMs: number;
-  readonly base: string;
 }
 
 interface UncachedPartition {
@@ -520,18 +600,23 @@ function cacheBatchChunk(chunk: ReadonlyArray<string>, byAddress: Map<string, un
   });
 }
 
-/** One batched request. Returns "rate_limited" so the caller stops the loop
- *  (a 429 means the IP budget is spent; further chunks only deepen it). */
+/** One batched request on one lane. Returns "rate_limited" so the caller can
+ *  fail remaining chunks over to another lane (a 429 means THIS lane's budget
+ *  is spent; with one lane the caller stops the loop). */
 async function fetchBatchChunk(
   chunk: ReadonlyArray<string>,
   deps: BatchDeps,
+  lane: GeckoLane,
 ): Promise<"ok" | "failed" | "rate_limited"> {
-  const url = `${deps.base}/networks/${ACTIVE_GECKO_NETWORK_SLUG}/pools/multi/${chunk.join(",")}`;
-  await reserveRequestSlot();
+  const url = `${lane.base}/networks/${ACTIVE_GECKO_NETWORK_SLUG}/pools/multi/${chunk.join(",")}`;
+  await reserveRequestSlot(lane);
   try {
-    const res = await deps.fetchImpl(url, { signal: AbortSignal.timeout(deps.timeoutMs) });
+    const init: RequestInit = { signal: AbortSignal.timeout(deps.timeoutMs) };
+    const headers = laneHeaders(lane);
+    if (headers !== undefined) init.headers = headers;
+    const res = await deps.fetchImpl(url, init);
     if (res.status === 429) {
-      enterRateLimitCooldown();
+      enterRateLimitCooldown(lane);
       return "rate_limited";
     }
     if (!res.ok) {
