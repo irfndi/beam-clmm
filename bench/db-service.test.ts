@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { Effect, Layer } from "effect";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { DbLive } from "../engine/db-service.js";
+import { createDatabase } from "../engine/db.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
 
@@ -526,5 +531,50 @@ describe("DbService — retention pruning", () => {
     expect(result.journalPruned).toBe(1);
     expect(result.signalPruned).toBe(1);
     expect(result.journalIds).toEqual(["j-new"]);
+  });
+});
+
+describe("DbLive lifecycle", () => {
+  it("closes the database handle when the layer scope exits", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "beam-db-close-"));
+    const dbPath = path.join(dir, "close-test.db");
+    try {
+      const layer = DbLive(dbPath);
+      const captured: Database[] = [];
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          // SAFETY: DbLive exposes the raw bun:sqlite handle as DbApi.db.
+          captured.push(db.db as Database);
+          yield* db.saveAudit({
+            id: "close-1",
+            timestamp: 1_000,
+            cycleId: "c1",
+            poolAddress: "PoolA",
+            action: "HOLD",
+            confidence: 0.5,
+            reasoning: "r",
+            metricsJson: null,
+            riskResultJson: null,
+            executed: false,
+            paperTrading: true,
+            txSignature: null,
+            error: null,
+          });
+        }).pipe(Effect.provide(layer)),
+      );
+      // Scope exited → finalizer closed the handle; further reads throw.
+      expect(captured).toHaveLength(1);
+      expect(() => captured[0]!.query("SELECT 1").get()).toThrow();
+
+      // Reopening the same file works and the pre-close write persisted.
+      const reopened = createDatabase(dbPath);
+      // SAFETY: COUNT(*) always returns one numeric `n` column.
+      const row = reopened.query("SELECT COUNT(*) AS n FROM audit").get() as { readonly n: number };
+      expect(row.n).toBe(1);
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
