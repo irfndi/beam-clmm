@@ -73,8 +73,10 @@ module.exports = {
         BEAM_PM2_BEAM_BASE_RPC_URL: "https://mainnet.base.org",
         RPC_FALLBACK_URLS: FREE_BASE_RPCS,
         BEAM_PM2_RPC_FALLBACK_URLS: FREE_BASE_RPCS,
-        RPC_RETRY_COUNT: "6",
-        BEAM_PM2_RPC_RETRY_COUNT: "6",
+        // Fallback-level passes over the pooled transports (per-endpoint
+        // http retry is fixed at 1 in rpc-transport.ts).
+        RPC_RETRY_COUNT: "2",
+        BEAM_PM2_RPC_RETRY_COUNT: "2",
         PAPER_TRADING: "true",
         BEAM_PM2_PAPER_TRADING: "true",
         AUTONOMOUS_TOKEN_MODE: "off",
@@ -146,8 +148,8 @@ module.exports = {
         BEAM_PM2_BEAM_BASE_RPC_URL: "https://mainnet.base.org",
         RPC_FALLBACK_URLS: FREE_BASE_RPCS,
         BEAM_PM2_RPC_FALLBACK_URLS: FREE_BASE_RPCS,
-        RPC_RETRY_COUNT: "8",
-        BEAM_PM2_RPC_RETRY_COUNT: "8",
+        RPC_RETRY_COUNT: "2",
+        BEAM_PM2_RPC_RETRY_COUNT: "2",
         PAPER_TRADING: "false",
         BEAM_PM2_PAPER_TRADING: "false",
         ...CLOUD_OFF,

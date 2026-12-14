@@ -10,10 +10,8 @@ import {
   encodeFunctionData,
   getAddress,
   getContract,
-  http,
   isAddress,
   isHex,
-  fallback,
   keccak256,
   parseAbi,
   toHex,
@@ -44,6 +42,7 @@ import {
 } from "./constants.js";
 import { createLogger } from "./logger.js";
 import { DiscoverPoolsError, underlyingErrorMessage } from "./errors.js";
+import { buildRpcTransport, rpcUrlsFromConfig } from "./rpc-transport.js";
 
 const logger = createLogger("EVMAdapter");
 
@@ -1445,19 +1444,12 @@ export const AdapterLive = Layer.effect(
     // shared public endpoints don't churn cycles. A configured fallback RPC is
     // wrapped in a viem fallback() transport for cross-endpoint resilience.
     const retryCount = config.rpcRetryCount ?? 4;
-    const rawTransport = () => http(rpcUrl, { timeout: 45_000, retryCount: retryCount });
+    const rpcUrls = rpcUrlsFromConfig(config);
     const publicClient = createPublicClient({
-      // RPC_FALLBACK_URLS (comma-separated) wraps each fallback in a viem
-      // fallback() chain: on 429/timeout the primary, the next endpoint
-      // (e.g. keyless PublicNode for Robinhood) takes over, keeping scans
-      // healthy without a paid RPC key.
-      transport:
-        config.rpcFallbackUrls.length > 0
-          ? fallback([
-              rawTransport(),
-              ...config.rpcFallbackUrls.map((url) => http(url, { timeout: 45_000, retryCount })),
-            ])
-          : rawTransport(),
+      // Shared pooled transport (engine/rpc-transport.ts): primary-first
+      // viem fallback() over the ordered deduped endpoint pool — keyed
+      // provider endpoints and keyless public fallbacks alike.
+      transport: buildRpcTransport(rpcUrls, retryCount),
     });
 
     // Fee-truth two-seat knobs: read the nested SwapMintConfig/ExitProofConfig
@@ -1571,7 +1563,9 @@ export const AdapterLive = Layer.effect(
       ? createWalletClient({
           account,
           chain: ACTIVE_CHAIN,
-          transport: http(rpcUrl, { timeout: 45_000 }),
+          // Same pooled transport as reads (primary first): a broadcast
+          // failing on the primary endpoint fails over instead of dying.
+          transport: buildRpcTransport(rpcUrls, retryCount),
         })
       : null;
 

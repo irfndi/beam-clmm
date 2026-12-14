@@ -154,6 +154,7 @@ import { applyMinRangePct, floorRangeToMinPct } from "./range-floor.js";
 import { entryBudgetWei } from "./gas-reserve.js";
 import { feePersistence } from "./fee-persistence.js";
 import { createTokenRiskProber, type TokenRiskVerdict } from "./evm-token-risk.js";
+import { buildRpcTransport, rpcUrlsFromConfig } from "./rpc-transport.js";
 import {
   evaluateRotation,
   observeRotationPair,
@@ -163,7 +164,7 @@ import {
   type Challenger,
   type RotationConfig,
 } from "./rotation-controller.js";
-import { createPublicClient, http, type Address } from "viem";
+import { createPublicClient, type Address } from "viem";
 import type {
   AgentDecision,
   AgentProposal,
@@ -4264,7 +4265,15 @@ export const program = Effect.gen(function* () {
   const getTokenRiskProber = () => {
     if (tokenRiskProber === null && typeof config.rpcUrl === "string" && config.rpcUrl.length > 0) {
       tokenRiskProber = createTokenRiskProber(
-        createPublicClient({ transport: http(config.rpcUrl) }),
+        // Pooled fallback transport (was single-URL http): a 429 on the
+        // primary now fails over instead of silently degrading every
+        // safety verdict to fail-open warn.
+        createPublicClient({
+          transport: buildRpcTransport(
+            rpcUrlsFromConfig(config),
+            config.rpcRetryCount ?? 4,
+          ),
+        }),
         {
           enabled: true,
           maxTransferTaxPct: config.tokenRiskMaxTransferTaxPct ?? 5,
