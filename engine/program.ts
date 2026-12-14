@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread */
 
-import { Cause, Config, Effect, Fiber, Layer } from "effect";
+import { Cause, Config, Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
 import { AdapterLive, usdToAtomic, WETH9 } from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
@@ -11643,15 +11643,36 @@ export const program = Effect.gen(function* () {
   // must be handed the live context explicitly (a bare runFork would rebuild
   // an empty one and lose every service it needs).
   const shutdownContext = yield* Effect.context<never>();
+  // Shutdown drain: gracefulShutdown interrupts the scheduler fiber, runs the
+  // disconnect/report steps, then completes this Deferred. The main gen
+  // awaits it before returning, so the provided layer scope closes (finalizers:
+  // DbLive close, HTTP/MCP stop) BEFORE the process exits — previously
+  // process.exit(0) in the shutdown fork bypassed every finalizer.
+  const shutdownComplete = yield* Deferred.make<void>();
+  let shutdownSignalReceived = false;
+
+  const awaitSchedulerDrain = (): Effect.Effect<void, never, never> =>
+    Effect.gen(function* () {
+      const schedulerExit = yield* Fiber.await(schedulerFiber);
+      if (Exit.isFailure(schedulerExit) && !shutdownSignalReceived) {
+        // Genuine scheduler defect (not a signal): propagate so the
+        // entrypoint's fatal handler reports and exits nonzero.
+        return yield* Effect.failCause(schedulerExit.cause);
+      }
+      if (shutdownSignalReceived) {
+        yield* Deferred.await(shutdownComplete);
+      }
+    });
 
   const gracefulShutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    shutdownSignalReceived = true;
     console.info(`Received ${signal} — shutting down`);
     // Report a final "stopped" heartbeat so Telegram /status does not keep serving
     // a stale "running" until the 30-minute KV TTL expires. Awaited inline (with a
-    // hard timeout) BEFORE process.exit so the fetch is not killed mid-flight; the
-    // per-cycle "running" report stays fire-and-forget.
+    // hard timeout) BEFORE the deferred completes so the fetch is not killed
+    // mid-flight; the per-cycle "running" report stays fire-and-forget.
     let pnl = 0;
     for (const p of trackedPositions.values()) {
       pnl +=
@@ -11692,7 +11713,7 @@ export const program = Effect.gen(function* () {
             shutdownStatus,
           ).pipe(Effect.timeout("4 seconds"), Effect.ignore),
         ),
-        Effect.ensuring(Effect.sync(() => process.exit(0))),
+        Effect.ensuring(Deferred.succeed(shutdownComplete, undefined).pipe(Effect.ignore)),
       ),
     );
   };
@@ -11700,5 +11721,5 @@ export const program = Effect.gen(function* () {
   process.on("SIGINT", () => gracefulShutdown("SIGINT"));
   process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 
-  return yield* Fiber.join(schedulerFiber);
+  yield* awaitSchedulerDrain();
 });

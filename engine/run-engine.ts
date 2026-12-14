@@ -136,24 +136,37 @@ export function runEngine(): Promise<void> {
     }
   }).pipe(Effect.provide(buildLayer(config)));
 
+  // Fatal path: report, drain pending reports (bounded), then let the
+  // settlement below exit nonzero. Awaited inline (not setImmediate+exit) so
+  // the graceful path's exit code can never race the fatal one.
+  let fatalExitCode: number | null = null;
   const fatal = (err: unknown) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      fatalExitCode = 1;
       errorReporter.report(ensureError(err), { severity: "critical" });
       console.error("Fatal error:", err);
-      setImmediate(() =>
-        Effect.runFork(
-          errorReporter
-            .flushEffect(2_000)
-            .pipe(Effect.ensuring(Effect.sync(() => process.exit(1)))),
-        ),
-      );
+      yield* errorReporter.flushEffect(2_000).pipe(Effect.timeout("3 seconds"), Effect.ignore);
     });
 
+  // The program effect only settles when the scheduler stops: on SIGINT/
+  // SIGTERM it drains (scope finalizers run: DB close, servers stop) and
+  // returns normally; on a fatal defect the catch above reports it. Either
+  // way the process must exit explicitly here — open handles (log stream)
+  // would otherwise keep the loop alive after a clean drain.
   return Effect.runPromise(
     chainPreflight.pipe(
       Effect.catch(fatal),
       Effect.andThen(program.pipe(Effect.provide(buildLayer(config)), Effect.catch(fatal))),
     ),
+  ).then(
+    () => {
+      process.exit(fatalExitCode ?? 0);
+    },
+    (err: unknown) => {
+      errorReporter.report(ensureError(err), { severity: "critical" });
+      console.error("Fatal error:", err);
+      process.exit(1);
+    },
   );
 }
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-unknown-parameters */
