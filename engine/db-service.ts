@@ -1802,11 +1802,12 @@ function rowToPositionEvent(row: SqlRawRow): PositionEventRecord {
 // so an unknown provenance keeps the measured-fee-rate gate disabled on replay.
 function parseStatsSource(
   value: SqlRawCell,
-): "datapi" | "krystal" | "defillama" | "geckoterminal" | "heuristic" {
+): "datapi" | "krystal" | "defillama" | "dexscreener" | "geckoterminal" | "heuristic" {
   if (
     value === "datapi" ||
     value === "krystal" ||
     value === "defillama" ||
+    value === "dexscreener" ||
     value === "geckoterminal" ||
     value === "heuristic"
   ) {
