@@ -120,6 +120,7 @@ import {
   CopySignalService,
   type AdapterApi,
   type DbApi,
+  type TxReceiptProbe,
   type MemoryApi,
   type RiskResult,
   type ScreenedPool,
@@ -1808,17 +1809,29 @@ export function operationRecord(input: {
   };
 }
 
+/** Grace before a not-found receipt may terminalize a crash-recovered
+ *  operation (#19): a just-broadcast tx can be briefly invisible to the RPC. */
+export const CRASH_RECOVERY_NOT_FOUND_GRACE_MS = 10 * 60_000;
+
 /**
  * A planned operation is an intent, not proof that a transaction is in flight.
  * If the process dies after persisting that intent, the next process must close
  * it before status/health reports it as pending forever. The engine lock makes
  * this startup boundary safe: rows created before this process started cannot
  * belong to the current executor.
+ *
+ * When the row carries a tx signature and a receipt prober is supplied, the
+ * chain arbitrates (#19): mined → confirmed (a landed EXIT is no longer
+ * ledgered failed), reverted → failed, not_found past the grace window →
+ * failed, not_found within grace / unknown → left planned for the next
+ * startup. Signature-less rows keep the legacy abandoned marking — there is
+ * no hash to probe.
  */
 export function recoverStaleExecutionOperations(
   db: Pick<DbApi, "listExecutionOperations" | "saveExecutionOperation">,
   context: Pick<AutonomousExecutionContext, "walletAddress" | "agentInstanceId">,
   processStartedAt: number,
+  probeTx?: (txSignature: string) => Effect.Effect<TxReceiptProbe, never>,
 ): Effect.Effect<number, never> {
   return Effect.gen(function* () {
     const operations = yield* db
@@ -1827,6 +1840,50 @@ export function recoverStaleExecutionOperations(
     let recovered = 0;
     for (const operation of operations) {
       if (operation.status !== "planned" || operation.createdAt >= processStartedAt) continue;
+      const signature = operation.txSignature;
+      if (probeTx !== undefined && signature !== null && signature.trim() !== "") {
+        const probe = yield* probeTx(signature);
+        if (probe === "mined") {
+          yield* db
+            .saveExecutionOperation({
+              ...operation,
+              status: "confirmed",
+              error: null,
+              updatedAt: processStartedAt,
+            })
+            .pipe(Effect.ignore);
+          recovered += 1;
+          continue;
+        }
+        if (probe === "failed") {
+          yield* db
+            .saveExecutionOperation({
+              ...operation,
+              status: "failed",
+              error: "transaction reverted on-chain (crash-recovery probe)",
+              updatedAt: processStartedAt,
+            })
+            .pipe(Effect.ignore);
+          recovered += 1;
+          continue;
+        }
+        if (
+          probe === "not_found" &&
+          processStartedAt - operation.createdAt >= CRASH_RECOVERY_NOT_FOUND_GRACE_MS
+        ) {
+          yield* db
+            .saveExecutionOperation({
+              ...operation,
+              status: "failed",
+              error: "transaction not found past crash-recovery grace window",
+              updatedAt: processStartedAt,
+            })
+            .pipe(Effect.ignore);
+          recovered += 1;
+        }
+        // not_found within grace, or unknown: leave planned for a later startup.
+        continue;
+      }
       yield* db
         .saveExecutionOperation({
           ...operation,
@@ -4041,6 +4098,7 @@ export const program = Effect.gen(function* () {
       db,
       autonomousExecution,
       programStartTime,
+      adapter.getTransactionReceipt,
     );
     if (recoveredOperations > 0) {
       logger.warn("Recovered stale planned execution operations", {

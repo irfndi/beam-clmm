@@ -178,14 +178,14 @@ States: `planned` · `confirmed` · `failed` (the former `prepared`/`submitted`/
 | — | live EXIT planned | `planned` | `program.ts:2223` |
 | `planned` | mint/exit confirmed | `confirmed` | `:2104`, `:2348` |
 | `planned` | gas gate / plan / mint / exit failure | `failed` | `:1737`, `:1806`, `:2008`, `:2314`, `:2395` |
-| `planned` | process restart, `createdAt < processStartedAt` | `failed` ("abandoned planned operation") | `:1722-1748` |
+| `planned` | process restart, `createdAt < processStartedAt` | receipt probe: mined→`confirmed`, reverted→`failed`, not_found past grace→`failed`, inconclusive→stays `planned`; unsigned→`failed` ("abandoned planned operation") (§8.8) | `recoverStaleExecutionOperations` |
 
 **Invariants**
 
 | # | Invariant | Enforced? |
 |---|---|---|
 | O1 | `confirmed` ⇒ `txSignature` non-empty | ⚠️ `syncExitOperationState` writes `""` for a mined-but-unprobed exit (`:2395`) |
-| O2 | `failed` ⇒ no transaction landed | ⚠️ crash-recovery writes `failed` for an operation that may have broadcast |
+| O2 | `failed` ⇒ no transaction landed | ✅ signed rows are receipt-probed at recovery (§8.8); unsigned planned rows (pre-broadcast intent) still mark `failed` — nothing was broadcast under a recorded hash |
 | O3 | Every state in the union is reachable | ✅ after #19 narrowing (`prepared`/`submitted`/`retryable` removed from the type) |
 
 **Findings**
@@ -468,7 +468,7 @@ States: `pending` · `approved` · `rejected` · `executed`
 | 5.2 | `settlement_persistence_failed` has no resolver | inspection | halt until `beam resume` | [#18](https://github.com/irfndi/beam-clmm/issues/18) | fixed §8.5 |
 | 5.3 | One pause row, five reasons; last writer wins | inspection | reason loss | [#18](https://github.com/irfndi/beam-clmm/issues/18) | guarded (§5.3) |
 | 2 | `prepared`/`submitted`/`retryable` execution-op states unreachable | inspection | misleading schema | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.6 |
-| 2 | A landed EXIT can be ledgered `failed` by crash recovery | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
+| 2 | A landed EXIT can be ledgered `failed` by crash recovery | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.8 |
 | 2 | `confirmed` exit with `txSignature: ""` | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.7 |
 | 4.3 | `rejected` candidate unreachable (safety hardcoded `safe`) | inspection | dead state | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 6 | Approval can expire before use; `executed` never written | inspection | delayed action | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
@@ -544,3 +544,14 @@ Tests: `bench/state-machine-settlement.test.ts` — "keeps transient failures
 retryable inside the max-pending window", "terminalizes transient failures
 once the max-pending window passes"; `bench/program.test.ts` —
 "operationRecord txSignature normalization (#19)".
+
+### 8.8 Crash recovery probes the chain before failing a signed operation
+`recoverStaleExecutionOperations` marked every pre-process `planned` row
+`failed` — including EXITs whose transaction had landed before the crash.
+With a receipt prober (new optional `AdapterApi.getTransactionReceipt`), a
+signed row is classified by its receipt: mined → `confirmed`, reverted →
+`failed`, not_found → `failed` only past a 10-minute grace window
+(broadcasts can be briefly invisible), unknown → left `planned` for the next
+startup. Unsigned rows keep the legacy abandoned marking (no hash to probe).
+Test: `bench/program.test.ts` — "crash recovery probes the chain before
+failing a signed planned operation (#19)".
