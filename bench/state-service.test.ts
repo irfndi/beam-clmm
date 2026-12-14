@@ -89,6 +89,42 @@ describe("AgentStateMutable", () => {
     expect(snapshot.pendingProposals.map((p) => p.proposalId)).toEqual(["p-2"]);
   });
 
+  it("retains an approved proposal past expiresAt within the retention grace (#19)", async () => {
+    const { layer, enqueueProposal, approveProposal } = AgentStateMutable();
+    const proposedAt = Date.now() - 400_000;
+    enqueueProposal({
+      ...makeProposal("p-old"),
+      proposedAt,
+      expiresAt: proposedAt + 300_000,
+    });
+    approveProposal("p-old");
+    const snapshot = await getSnapshot(layer);
+    expect(snapshot.pendingProposals.map((p) => p.proposalId)).toEqual(["p-old"]);
+    expect(snapshot.pendingProposals[0]?.status).toBe("approved");
+  });
+
+  it("prunes an approved proposal past the retention deadline", async () => {
+    const { layer, enqueueProposal, approveProposal } = AgentStateMutable();
+    const proposedAt = Date.now() - 1_300_000;
+    enqueueProposal({
+      ...makeProposal("p-stale"),
+      proposedAt,
+      expiresAt: proposedAt + 300_000,
+    });
+    approveProposal("p-stale");
+    const snapshot = await getSnapshot(layer);
+    expect(snapshot.pendingProposals).toHaveLength(0);
+  });
+
+  it("marks a proposal executed and retains the audit row", async () => {
+    const { layer, enqueueProposal, markProposalExecuted } = AgentStateMutable();
+    enqueueProposal(makeProposal("p-1"));
+    markProposalExecuted("p-1");
+    const snapshot = await getSnapshot(layer);
+    expect(snapshot.pendingProposals).toHaveLength(1);
+    expect(snapshot.pendingProposals[0]?.status).toBe("executed");
+  });
+
   it("refuses to replace a human-approved proposal for the same pool", async () => {
     const { layer, enqueueProposal, approveProposal } = AgentStateMutable();
     enqueueProposal(makeProposal("p-1", "pool1"));

@@ -62,6 +62,31 @@ describe("advanceScreenedCandidates", () => {
     expect(result.eligiblePoolAddresses).toEqual([]);
   });
 
+  it("rejects a blacklisted candidate mint as a hard safety failure (#19)", () => {
+    const result = advanceScreenedCandidates(
+      input({ isTokenBlacklisted: (mint) => mint === "0xToken" }),
+    );
+    const c = result.updatedCandidates[0]!;
+    expect(c.state).toBe("rejected");
+    expect(c.rejectionReason).toContain("blacklisted");
+    expect(result.eligiblePoolAddresses).toEqual([]);
+  });
+
+  it("returns a rejected candidate to observation once a healthy scan passes (#19)", () => {
+    const rejected = advanceScreenedCandidates(input({ isTokenBlacklisted: () => true }))
+      .updatedCandidates[0]!;
+    expect(rejected.state).toBe("rejected");
+    const again = advanceScreenedCandidates(
+      input({
+        existingCandidates: [rejected],
+        now: 3_000,
+        priceEvidence: bothEvidence(2_500),
+      }),
+    );
+    expect(again.updatedCandidates[0]?.state).toBe("discovered");
+    expect(again.updatedCandidates[0]?.rejectionReason).toBeNull();
+  });
+
   it("promotes a candidate to eligible once health requirements are met across scans", () => {
     // First healthy scan at t=2000 with fresh evidence.
     const first = advanceScreenedCandidates(input({ now: 2_000 }));

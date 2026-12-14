@@ -467,6 +467,18 @@ export interface AgentProposal {
   readonly status: "pending" | "approved" | "rejected" | "executed";
 }
 
+/**
+ * Retention deadline for approved/executed proposals (#19): a human approval
+ * arriving near the TTL must not be silently discarded, so approved (and the
+ * executed audit row) live for 4× their original TTL window instead of
+ * expiring at `expiresAt` like pending rows. Bounded, so `approved_exists`
+ * cannot pin a pool forever.
+ */
+export function proposalRetentionDeadline(proposal: AgentProposal): number {
+  const ttlMs = Math.max(0, proposal.expiresAt - proposal.proposedAt);
+  return proposal.proposedAt + ttlMs * 4;
+}
+
 export interface AgentPolicySnapshot {
   readonly mode: AgentProposalMode;
   readonly proposalsQueued: number;

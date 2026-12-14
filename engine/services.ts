@@ -1586,6 +1586,10 @@ export interface AgentStateApi {
     proposal: AgentProposal,
   ) => Effect.Effect<EnqueueProposalResult, never>;
   readonly dequeueProposals: (proposalIds: ReadonlyArray<string>) => Effect.Effect<void, never>;
+  /** Mark a queued proposal executed (retained until its retention deadline
+   *  for audit, then pruned) instead of dequeuing it (#19). Optional so
+   *  partial test doubles compile unchanged; absent = dequeue fallback. */
+  readonly markProposalExecuted?: (proposalId: string) => Effect.Effect<void, never>;
   readonly approveProposal: (proposalId: string) => Effect.Effect<void, never>;
   readonly rejectProposal: (proposalId: string) => Effect.Effect<void, never>;
 }

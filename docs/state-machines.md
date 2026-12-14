@@ -276,7 +276,8 @@ States: `discovered` · `observing` · `eligible` · `entered` · `cooling_down`
 | `eligible` | `entry_confirmed` | — | `entered`, `enteredAt` |
 | `entered` | `cooldown_started` | — | `cooling_down`, `cooldownUntil` |
 | `cooling_down` | `cooldown_elapsed` | `now >= cooldownUntil` | `discovered`, counters cleared |
-| `entered`/`cooling_down`/`rejected` | `scan` (healthy or transient) | — | unchanged (timestamps only) |
+| `entered`/`cooling_down` | `scan` (healthy or transient) | — | unchanged (timestamps only) |
+| `rejected` | `scan`, healthy (hard failure cleared) | — | `discovered` (re-observe from scratch, §8.10) |
 
 **Invariants**
 
@@ -286,7 +287,7 @@ States: `discovered` · `observing` · `eligible` · `entered` · `cooling_down`
 | C2 | `firstSeenAt` is monotonic and never re-based | ⚠️ lost when the map entry is dropped (§4.2) |
 | C3 | `entered` ⇒ an open position exists for the pool | ❌ not enforced (§4.1) |
 | C4 | `cooling_down` is the only path back to `discovered` | ✅ |
-| C5 | `hard_safety_failure` is reachable | 🚫 unreachable (§4.3) |
+| C5 | `hard_safety_failure` is reachable | ✅ via the local token blacklist (§8.10) |
 
 ### 4.1 ❌ CONFIRMED (inspection) — `entered` is absorbing when the position disappears
 
@@ -312,15 +313,16 @@ holds. The gap is the reverse of §4.1: a candidate that is dropped from the map
 is re-created by `createTokenCandidate` with `firstSeenAt = now`, restarting its
 own observation window. No confirmed production occurrence.
 
-### 4.3 🚫 INSPECTION — `rejected` cannot be reached, and would be absorbing
+### 4.3 ✅ FIXED (§8.10) — `rejected` was unreachable, and would be absorbing
 
-`advanceScreenedCandidates` hardcodes `safety: { kind: "safe" }`
-(`candidate-discovery.ts:67`). It is the only production caller of
-`transitionCandidate` with a `scan` event, so `recordScan`'s
-`hard_safety_failure` branch (`candidate-policy.ts:205`) never fires. If it did,
-`rejected` has no outgoing edge except timestamp updates — a permanently
-blacklisted pool. Intentional fail-closed design; recorded because the state
-machine documents a transition the app cannot reach.
+`advanceScreenedCandidates` used to hardcode `safety: { kind: "safe" }`, so
+`recordScan`'s `hard_safety_failure` branch never fired — and `rejected` had
+no outgoing edge except timestamp updates. Now the discovery stage mirrors
+the operator's local token blacklist (`isTokenBlacklisted` input, wired from
+`BlacklistService` in program): a blacklisted candidate mint lands in
+`rejected` with the reason recorded, and a later healthy scan (blacklist
+cleared) returns it to `discovered` for re-observation. On-chain token-risk
+probes remain at decision time (`checkTokenRiskStage`).
 
 ---
 
@@ -410,8 +412,11 @@ States: `pending` · `approved` · `rejected` · `executed`
 | `pending` | same pool re-proposes | — | old row replaced | `:165-176` |
 | `pending` | `/approve` | approval token | `approved` | `:199` |
 | `pending`/`approved` | proposal validator rejects | — | `rejected` | `program.ts:10380` |
-| `pending`/`approved` | executed, or applied as HOLD | `executed || action === "HOLD"` | dequeued (removed) | `program.ts:499-507` |
-| any | `expiresAt < now` or status `rejected`/`executed` | — | pruned | `state-service.ts:126-136` |
+| `pending`/`approved` | executed | `executed` | `executed` (retained to retention deadline) | `finalizeAppliedProposal` |
+| `pending`/`approved` | applied as HOLD (non-executing) | `action === "HOLD"` | dequeued (removed) | `finalizeAppliedProposal` |
+| pending | `expiresAt < now` | — | pruned | `state-service.ts` prune |
+| approved/executed | `now > proposalRetentionDeadline` (proposedAt + 4×TTL) | — | pruned | `state-service.ts` prune |
+| rejected | any prune | — | pruned | `state-service.ts` prune |
 | `approved` | re-propose for the same pool | — | **rejected**, `approved_exists` | `:154-159` |
 
 **Invariants**
@@ -419,27 +424,23 @@ States: `pending` · `approved` · `rejected` · `executed`
 | # | Invariant | Enforced? |
 |---|---|---|
 | A1 | `status ∈ {"pending","approved"}` ⟺ the row is consumable | ✅ via `findPendingProposal` |
-| A2 | An `approved` row survives until executed or expired | ⚠️ pruned by `expiresAt` like a pending one |
+| A2 | An `approved` row survives until executed or expired | ✅ retention grace = proposedAt + 4×TTL (§8.9) |
 | A3 | `queue_full` counts only consumable rows | ✅ (`prune` runs first) |
 | A4 | Proposals survive a restart | 🚫 not attempted (in-memory only) |
 
 **Findings**
 
-- ⚠️ **An approval can expire before it is used** (INSPECTION). `prune` drops
-  any row with `expiresAt < now` regardless of status (`:126-136`), and
-  `expiresAt = proposedAt + min(staleMs, 5 min)` (`proposal-schema.ts:11,122`).
-  A human approval arriving near the TTL is silently discarded: `findPendingProposal`
-  also skips stale rows (`program.ts:441`), so the approval simply never applies.
-  Reachability depends on human latency vs. `AGENT_PROPOSAL_STALE_MS` (default
-  300 s, floor 10 s).
-- ⚠️ **`approved_exists` can pin a pool** (INSPECTION). While an `approved` row
-  exists for a pool, `enqueueProposal` refuses every new proposal for it
-  (`:154-159`). If that row's decision never executes (risk-denied without
-  rejection, `continue` paths), the pool accepts no proposals until the TTL
-  expires. Bounded by the TTL, so a delay not a deadlock.
-- 🚫 **`executed` is never written** (INSPECTION): `grep '"executed"'` shows only
-  the prune filter; execution is expressed by dequeuing (`:499`) and rejection by
-  `rejectProposal`. Same class as §2's dead states.
+- ✅ **Approval expiry fixed (§8.9).** Approved rows are retained until
+  `proposalRetentionDeadline` (proposedAt + 4×TTL) and `findPendingProposal`
+  applies the same grace to approved rows, so a late human approval is
+  consumable instead of silently discarded at `expiresAt`.
+- ⚠️ **`approved_exists` can pin a pool — bounded.** While an `approved` row
+  exists for a pool, `enqueueProposal` refuses every new proposal for it.
+  If that row's decision never executes, the pool accepts no proposals until
+  the retention deadline (≤4×TTL) — a delay not a deadlock.
+- ✅ **`executed` is written (§8.9).** Successful execution of a queued
+  proposal marks it `executed` (retained to the retention deadline for
+  audit); applied-HOLD proposals still dequeue (nothing executed).
 
 ---
 
@@ -470,8 +471,8 @@ States: `pending` · `approved` · `rejected` · `executed`
 | 2 | `prepared`/`submitted`/`retryable` execution-op states unreachable | inspection | misleading schema | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.6 |
 | 2 | A landed EXIT can be ledgered `failed` by crash recovery | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.8 |
 | 2 | `confirmed` exit with `txSignature: ""` | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.7 |
-| 4.3 | `rejected` candidate unreachable (safety hardcoded `safe`) | inspection | dead state | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
-| 6 | Approval can expire before use; `executed` never written | inspection | delayed action | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
+| 4.3 | `rejected` candidate unreachable (safety hardcoded `safe`) | inspection | dead state | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.10 |
+| 6 | Approval can expire before use; `executed` never written | inspection | delayed action | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.9 |
 | 7 | TP rung re-fires until close-and-reopen | inspection | extra churn | [#19](https://github.com/irfndi/beam-clmm/issues/19) | feature deleted (2026-12 fallen-angel removal) |
 
 ---
@@ -555,3 +556,28 @@ signed row is classified by its receipt: mined → `confirmed`, reverted →
 startup. Unsigned rows keep the legacy abandoned marking (no hash to probe).
 Test: `bench/program.test.ts` — "crash recovery probes the chain before
 failing a signed planned operation (#19)".
+
+### 8.9 Proposal lifecycle: `executed` written; approvals get a retention grace
+Successful execution of a queued proposal now marks it `executed` instead of
+dequeuing (`finalizeAppliedProposal` via `AgentStateApi.markProposalExecuted`;
+applied-HOLD still dequeues, failed executions still retain for retry).
+Approved and executed rows are retained until `proposalRetentionDeadline`
+(proposedAt + 4×TTL, `types.ts`) instead of expiring at `expiresAt` like
+pending rows, and `findPendingProposal` applies the same grace to approved
+rows — a late human approval is consumable rather than silently discarded,
+while `approved_exists` remains bounded by the deadline.
+Tests: `bench/state-service.test.ts` — retention-grace prune cases +
+executed marking; `bench/program.test.ts` — "marks the proposal executed
+(not dequeued) after successful execution when supported (#19)".
+
+### 8.10 Candidate `rejected` reachable via the local token blacklist
+`advanceScreenedCandidates` takes an optional `isTokenBlacklisted` probe
+(wired from `BlacklistService.isTokenBlacklisted` in program): a blacklisted
+candidate mint evaluates as `hard_safety_failure` → `rejected` with the reason
+recorded. `recordScan` gains the missing outgoing edge: a healthy scan on a
+`rejected` candidate (blacklist cleared) returns it to `discovered` for
+re-observation instead of stranding it forever. On-chain token-risk probes
+stay at decision time.
+Tests: `bench/candidate-discovery.test.ts` — "rejects a blacklisted
+candidate mint as a hard safety failure (#19)", "returns a rejected candidate
+to observation once a healthy scan passes (#19)".
