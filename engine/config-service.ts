@@ -358,6 +358,10 @@ export interface AppConfig {
    *  Cloudflare-challenged from datacenter IPs. */
   readonly defillamaEnabled?: boolean;
   readonly defillamaEndpoint?: string;
+  /** DexScreener keyless stats tier (between DefiLlama and GeckoTerminal).
+   *  Default true in loadConfig; the program tier gates on `=== true` so
+   *  test fixtures that omit it never touch the network. */
+  readonly dexscreenerEnabled?: boolean;
 
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
   /** Estimated native-ETH cost of a single rebalance tx (entry + close). */
@@ -1098,6 +1102,9 @@ const loadConfig = Effect.gen(function* () {
   );
   const defillamaEndpoint = yield* Config.String("DEFILLAMA_ENDPOINT").pipe(
     Effect.orElseSucceed(() => "https://yields.llama.fi/pools"),
+  );
+  const dexscreenerEnabled = yield* Config.Boolean("DEXSCREENER_ENABLED").pipe(
+    Effect.orElseSucceed(() => true),
   );
 
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
@@ -1879,6 +1886,7 @@ const loadConfig = Effect.gen(function* () {
     krystalEnabled,
     krystalApiUrl,
     defillamaEnabled,
+    dexscreenerEnabled,
     defillamaEndpoint,
 
     rebalanceGasCostNative,

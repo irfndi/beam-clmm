@@ -60,6 +60,29 @@ describe("operator status read model", () => {
     expect(portfolio.walletKnown).toBe(true);
   });
 
+  it("counts closed positions with unbooked realized PnL as unfinalized (issue #19)", () => {
+    const closedUnfinalized: PositionRecord = {
+      ...record,
+      positionId: "closed-1",
+      closedAt: Date.now() - 1_000,
+      realizedPnlUsd: null,
+    };
+    const closedFinalized: PositionRecord = {
+      ...record,
+      positionId: "closed-2",
+      closedAt: Date.now() - 2_000,
+      realizedPnlUsd: -7,
+    };
+    const portfolio = portfolioStatusFromPositions(
+      [record, closedUnfinalized, closedFinalized],
+      50,
+    );
+    // Open (record) and finalized closed rows are not counted; the
+    // terminal-leg group surfaces as 1 instead offolding into a silent $0.
+    expect(portfolio.unfinalizedClosedCount).toBe(1);
+    expect(portfolio.realizedPnlUsd).toBe(-7);
+  });
+
   it("fills the shared envelope with schema version and empty sections", () => {
     const status = buildOperatorStatus({
       source: "http",

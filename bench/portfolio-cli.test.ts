@@ -439,5 +439,15 @@ describe("reward reporting (Wave 8)", () => {
     ]);
     // 1100 + 25 + 40 − 1000 (no stored realizedPnlUsd → fallback)
     expect(json.positions[0]?.realizedPnlUsd).toBe(165);
+    // Fallback estimate is flagged as not booked (issue #19 surfacing).
+    expect(json.positions[0]?.realizedPnlBooked).toBe(false);
+  });
+
+  it("marks booked realized PnL as realizedPnlBooked=true in history JSON", () => {
+    const json = toHistoryJsonOutput([
+      makePosition({ poolAddress: "pool1", closedAt: 1700000000000, realizedPnlUsd: -12 }),
+    ]);
+    expect(json.positions[0]?.realizedPnlBooked).toBe(true);
+    expect(json.positions[0]?.realizedPnlUsd).toBe(-12);
   });
 });

@@ -40,6 +40,12 @@ export interface OperatorStatusPortfolio {
   readonly totalEquityUsd: number | null;
   readonly realizedPnlUsd: number | null;
   readonly positionCount: number;
+  /** Closed positions whose realized PnL was never booked (settlement group
+   *  has a terminal leg, so it can never finalize — issue #19). The
+   *  realized total above silently excludes them; surfaces must show this
+   *  count instead of reporting those trades as $0. Absent on surfaces
+   *  that cannot know (legacy fixtures). */
+  readonly unfinalizedClosedCount?: number | undefined;
 }
 
 export interface OperatorStatusPosition {
@@ -262,6 +268,7 @@ type PortfolioPositionInput = Pick<
   | "cumulativeFeesClaimedUsd"
   | "cumulativeRewardsClaimedUsd"
   | "realizedPnlUsd"
+  | "closedAt"
 >;
 
 /** Aggregate a position book into the canonical portfolio section. */
@@ -274,12 +281,16 @@ export function portfolioStatusFromPositions(
   let totalFeesClaimedUsd = 0;
   let totalRewardsClaimedUsd = 0;
   let realizedPnlUsd = 0;
+  let unfinalizedClosedCount = 0;
   for (const position of positions) {
     totalValueUsd += position.currentValueUsd;
     totalDepositedUsd += position.depositedUsd;
     totalFeesClaimedUsd += position.cumulativeFeesClaimedUsd;
     totalRewardsClaimedUsd += position.cumulativeRewardsClaimedUsd;
     realizedPnlUsd += position.realizedPnlUsd ?? 0;
+    if (position.closedAt != null && position.realizedPnlUsd === null) {
+      unfinalizedClosedCount++;
+    }
   }
   const walletKnown = walletBalanceUsd !== null && Number.isFinite(walletBalanceUsd);
   return {
@@ -300,6 +311,7 @@ export function portfolioStatusFromPositions(
     totalEquityUsd: totalValueUsd + (walletKnown ? walletBalanceUsd : 0),
     realizedPnlUsd,
     positionCount: positions.length,
+    unfinalizedClosedCount,
   };
 }
 

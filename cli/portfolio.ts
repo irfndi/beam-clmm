@@ -280,7 +280,10 @@ function formatHistoryList(positions: ReadonlyArray<PositionRecord>): string {
 
   for (const pos of positions) {
     const { pnlUsd, pnlPct } = realizedPnlFor(pos);
-    const pnlText = `${formatCurrency(pnlUsd)} (${formatPct(pnlPct)})`;
+    // realizedPnlUsd null = settlement group never finalized (terminal leg);
+    // the figure above is an estimate from current value, not booked PnL.
+    const bookedSuffix = pos.realizedPnlUsd === null ? " (est. — realized not booked)" : "";
+    const pnlText = `${formatCurrency(pnlUsd)} (${formatPct(pnlPct)})${bookedSuffix}`;
     const coloredPnl = colorize(pnlText, pnlUsd >= 0 ? "\x1b[32m" : "\x1b[31m");
     const exitedAt = pos.closedAt ?? pos.paperExitedAt;
     // Loss attribution: everything that is not claimed fees/rewards is the
@@ -414,6 +417,10 @@ export interface HistoryJsonOutput {
     rewardsClaimedUsd: number;
     realizedPnlUsd: number;
     realizedPnlPct: number;
+    /** False when realized PnL was never booked (settlement group has a
+     *  terminal leg and can never finalize, #19); realizedPnlUsd/Pct are
+     *  then estimates from current value, not booked figures. */
+    realizedPnlBooked: boolean;
     /** P&L net of claimed fees/rewards (IL + price move + rebalance churn). */
     marketComponentUsd: number;
     holdHours: number | null;
@@ -438,6 +445,7 @@ export function toHistoryJsonOutput(positions: ReadonlyArray<PositionRecord>): H
         rewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
         realizedPnlUsd: pnlUsd,
         realizedPnlPct: pnlPct,
+        realizedPnlBooked: pos.realizedPnlUsd !== null,
         // P&L net of claimed fees/rewards — the market component (IL + price
         // move + rebalance churn). Negative = fees did not pay for volatility.
         marketComponentUsd: pnlUsd - pos.cumulativeFeesClaimedUsd - pos.cumulativeRewardsClaimedUsd,

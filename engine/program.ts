@@ -131,6 +131,7 @@ import {
 } from "./services.js";
 import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
 import { enrichPoolFromDefiLlama, getDefiLlamaPoolStats } from "./defillama-service.js";
+import { enrichPoolFromDexScreener, getDexScreenerPoolStats } from "./dexscreener-service.js";
 import {
   KrystalLive,
   enrichPoolFromKrystal,
@@ -6603,7 +6604,16 @@ export const program = Effect.gen(function* () {
                 ),
               ).pipe(Effect.orElseSucceed(() => null))
             : null;
-        if (dlStats === null) uncovered.push(poolAddress);
+        if (dlStats !== null) continue;
+        // DexScreener tier covers the pool (keyless, cached) → Gecko
+        // prefetch not needed for it either.
+        const dexStats =
+          config.dexscreenerEnabled === true
+            ? yield* Effect.promise(() =>
+                getDexScreenerPoolStats(poolAddress, 0.0025 + raw.binStep / 10_000),
+              ).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        if (dexStats === null) uncovered.push(poolAddress);
       }
       return uncovered;
     });
@@ -7166,14 +7176,28 @@ export const program = Effect.gen(function* () {
                   ),
                 ).pipe(Effect.orElseSucceed(() => null))
               : null;
+          // DexScreener (keyless, both chains): modeled-fee tier ahead of
+          // GeckoTerminal's 30/min budget. Same `=== true` opt-in guard as
+          // DefiLlama so fixtures omitting the field never touch network.
+          const dexScreenerStats =
+            krystalStats === null &&
+            defiLlamaStats === null &&
+            config.dexscreenerEnabled === true
+              ? yield* Effect.promise(() =>
+                  getDexScreenerPoolStats(poolAddress, 0.0025 + rawPool.binStep / 10_000),
+                ).pipe(Effect.orElseSucceed(() => null))
+              : null;
           const geckoStats =
             krystalStats === null &&
             defiLlamaStats === null &&
+            dexScreenerStats === null &&
             config.geckoTerminalEnabled !== false
               ? yield* gecko.getPoolStats(poolAddress, 0.0025 + rawPool.binStep / 10_000)
               : null;
           if (krystalStats !== null) return enrichPoolFromKrystal(rawPool, krystalStats);
           if (defiLlamaStats !== null) return enrichPoolFromDefiLlama(rawPool, defiLlamaStats);
+          if (dexScreenerStats !== null)
+            return enrichPoolFromDexScreener(rawPool, dexScreenerStats);
           if (geckoStats !== null) return enrichPoolFromGecko(rawPool, geckoStats);
           return rawPool;
         });

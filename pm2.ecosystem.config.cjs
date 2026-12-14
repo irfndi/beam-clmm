@@ -31,8 +31,9 @@ const PAPER_WATCHLIST = [
 ].join(",");
 
 const FREE_BASE_RPCS = [
+  // Fallbacks only — the primary (BEAM_BASE_RPC_URL below) must NOT also
+  // appear here, or fallback retries just re-hit the same endpoint.
   // Prefer endpoints that accept eth_call stateOverride (mint pre-sim).
-  "https://mainnet.base.org",
   "https://base-rpc.publicnode.com",
   "https://base.gateway.tenderly.co",
 ].join(",");
