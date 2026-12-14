@@ -5467,7 +5467,13 @@ export const AdapterLive = Layer.effect(
           catch: (e) =>
             new DiscoverPoolsError({
               message: `discoverPools: ${underlyingErrorMessage(e)}`,
-              url: rpcUrl,
+              endpointHost: (() => {
+                try {
+                  return new URL(rpcUrl).host;
+                } catch {
+                  return "rpc";
+                }
+              })(),
             }),
         }),
       reportFeeCollection: () => Effect.void,

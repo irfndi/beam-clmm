@@ -40,7 +40,9 @@ export class AuditError extends Data.TaggedError("AuditError")<{
 
 export class DiscoverPoolsError extends Data.TaggedError("DiscoverPoolsError")<{
   readonly message: string;
-  readonly url: string;
+  /** Host label only (e.g. "mainnet.base.org") — never the raw RPC URL,
+   *  which may embed a provider key once keyed endpoints are configured. */
+  readonly endpointHost: string;
   readonly status?: number;
   readonly cause?: unknown;
 }> {}
@@ -66,6 +68,34 @@ export class PersistenceContractError extends Data.TaggedError("PersistenceContr
   readonly value: string;
 }> {}
 
+/**
+ * Redact secrets from an error/log message: query/header credentials,
+ * bearer/basic tokens, userinfo, and — critically for keyed RPC URLs —
+ * URL paths/queries (provider keys live in the path, e.g.
+ * `https://…alchemy.com/v2/<KEY>`). URLs keep only scheme://host[:port];
+ * a bare root path is preserved. This is the single chokepoint every
+ * adapter error message should pass through before logging (keyed RPC
+ * URLs must never reach logs/audit/error reports).
+ */
+export function redactSecretsInMessage(message: string): string {
+  return message
+    .replace(/([?&](?:api[-_]?key|token|authorization)=)[^&\s]+/gi, "$1***")
+    .replace(/((?:bearer|basic|digest|token)\s+)[^\s]+/gi, "$1***")
+    .replace(/\b(x-api-(?:key|token|secret)|x-auth-token)\s*[:=]\s*[^\s,;]+/gi, "$1: ***")
+    .replace(/\b(authorization)\s*[:=]\s*[^\r\n]+/gi, "$1: ***")
+    .replace(
+      /(?<![?&])(["']?(?:api[-_]?key|secret|password|token|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi,
+      "$1***",
+    )
+    .replace(
+      /(https?:\/\/)([^/\s"'<>\])]+)((?:\/[^\s"'<>\])]*)?)/g,
+      (_match, scheme: string, authority: string, rest: string) => {
+        const host = authority.slice(authority.lastIndexOf("@") + 1);
+        return rest === "" || rest === "/" ? `${scheme}${host}` : `${scheme}${host}/…`;
+      },
+    );
+}
+
 // Effect.tryPromise wraps rejections in UnknownException, whose `message` is a
 // generic "An error has occurred" wrapper — `String(err)` renders only that
 // wrapper and hides the real failure (e.g. "Gateway 1008: ..."). Walk the `.cause`
@@ -82,7 +112,7 @@ export function underlyingErrorMessage(err: unknown): string {
     }
     current = "cause" in current ? Reflect.get(current, "cause") : undefined;
   }
-  if (deepest !== null) return deepest;
-  return err instanceof Error ? err.message : String(err);
+  if (deepest !== null) return redactSecretsInMessage(deepest);
+  return redactSecretsInMessage(err instanceof Error ? err.message : String(err));
 }
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/no-reflect-get */

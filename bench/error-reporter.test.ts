@@ -122,7 +122,8 @@ describe("sanitization", () => {
     const err = new Error("DB connection: password=PLACEHOLDER_VALUE");
     r.report(err);
     const pending = r.getPending();
-    expect(pending[0]?.message).toContain("[REDACTED]");
+    // Shared redactor runs last and rewrites the marker to `***`.
+    expect(pending[0]?.message).toContain("password=***");
     expect(pending[0]?.message).not.toContain("PLACEHOLDER_VALUE");
     void r.dispose();
   });

@@ -1,6 +1,7 @@
 // oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof -- RPC error/header normalization is the external error boundary.
 import { Effect } from "effect";
 import { createLogger } from "./logger.js";
+import { redactSecretsInMessage } from "./errors.js";
 
 const logger = createLogger("adapter-retry");
 
@@ -76,16 +77,7 @@ function errorMessage(err: unknown): string {
 }
 
 export function safeErrorMessage(err: unknown): string {
-  return errorMessage(err)
-    .replace(/([?&](?:api[-_]?key|token|authorization)=)[^&\s]+/gi, "$1***")
-    .replace(/((?:bearer|basic|digest|token)\s+)[^\s]+/gi, "$1***")
-    .replace(/\b(x-api-(?:key|token|secret)|x-auth-token)\s*[:=]\s*[^\s,;]+/gi, "$1: ***")
-    .replace(/\b(authorization)\s*[:=]\s*[^\r\n]+/gi, "$1: ***")
-    .replace(
-      /(?<![?&])(["']?(?:api[-_]?key|secret|password|token|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi,
-      "$1***",
-    )
-    .replace(/(https?:\/\/)[^/@\s]+@/gi, "$1***@");
+  return redactSecretsInMessage(errorMessage(err));
 }
 
 function logRetry(err: unknown, message: string): void {

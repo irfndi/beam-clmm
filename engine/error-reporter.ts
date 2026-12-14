@@ -18,6 +18,7 @@ import { join } from "path";
 import { getBeamUserConfigDir } from "./paths.js";
 import { readTelemetryPreference } from "./telemetry-preference.js";
 import { isCloudEnabled } from "./cloud-switch.js";
+import { redactSecretsInMessage } from "./errors.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -118,7 +119,9 @@ function sanitizeMessage(msg: string): string {
     const keyPart = match.split(/[:=]/)[0] ?? match;
     return `${keyPart}=[REDACTED]`;
   });
-  return sanitized;
+  // Shared redactor: short provider keys (api keys in URL paths/queries,
+  // bearer tokens) that the ≥64-char patterns above cannot see.
+  return redactSecretsInMessage(sanitized);
 }
 
 function sanitizeStack(stack: string): string {

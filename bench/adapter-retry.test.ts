@@ -6,6 +6,7 @@ import {
   isRetriableError,
   retryEffectWithBackoff,
 } from "../engine/adapter-retry.js";
+import { underlyingErrorMessage } from "../engine/errors.js";
 
 describe("retryAfterMs", () => {
   it("returns undefined for non-objects", () => {
@@ -45,6 +46,21 @@ describe("safeErrorMessage", () => {
     expect(safeErrorMessage("X-Api-Key: topsecret")).not.toContain("topsecret");
     expect(safeErrorMessage("Authorization: Bearer xyz")).not.toContain("xyz");
     expect(safeErrorMessage("https://user:pass@host.com/path")).not.toContain("pass");
+  });
+
+  it("redacts provider keys embedded in URL paths and queries", () => {
+    const keyed = safeErrorMessage("RPC call failed: https://base-mainnet.g.alchemy.com/v2/SUPERSECRETKEY123");
+    expect(keyed).not.toContain("SUPERSECRETKEY123");
+    expect(keyed).toContain("base-mainnet.g.alchemy.com");
+    const queried = safeErrorMessage("https://rpc.example.com/?apikey=ABC123SECRET");
+    expect(queried).not.toContain("ABC123SECRET");
+  });
+
+  it("underlyingErrorMessage redacts keyed RPC URLs from the deepest cause", () => {
+    const inner = new Error("HTTP request failed for https://mainnet.infura.io/v3/INFURASECRET");
+    const wrapped = new Error("outer", { cause: inner });
+    expect(underlyingErrorMessage(wrapped)).not.toContain("INFURASECRET");
+    expect(underlyingErrorMessage(wrapped)).toContain("mainnet.infura.io");
   });
 
   it("keeps an ordinary message intact", () => {
