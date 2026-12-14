@@ -12,6 +12,8 @@ import {
   resolvePersistenceFailedPause,
   safetyPauseBlockReason,
   scheduledCycleDelayMs,
+  schedulerDue,
+  schedulerSleepMs,
   decayExecutionFailureCounter,
   shouldAutoResolveDailyDrawdownPause,
   shouldAutoResolveExecutionFailuresPause,
@@ -401,6 +403,22 @@ describe("autonomous token runtime policy", () => {
     // A scan interval above the cap is never shortened by backoff.
     expect(scheduledCycleDelayMs(3_600_000, 5)).toBe(3_600_000);
     expect(scheduledCycleDelayMs(3_600_000, 0)).toBe(3_600_000);
+  });
+
+  it("due-check scheduler prefers full scans, then fast ticks, and sleeps to the sooner wakeup", () => {
+    // nextFull=1000, nextFast=500.
+    expect(schedulerDue(400, 1_000, 500)).toBeNull();
+    expect(schedulerDue(500, 1_000, 500)).toBe("fast");
+    expect(schedulerDue(999, 1_000, 500)).toBe("fast");
+    expect(schedulerDue(1_000, 1_000, 500)).toBe("full"); // full wins ties/overdue fast
+    expect(schedulerDue(2_000, 1_000, 500)).toBe("full");
+    // Fast tick disabled (null): only full scans are ever due.
+    expect(schedulerDue(500, 1_000, null)).toBeNull();
+    expect(schedulerDue(1_000, 1_000, null)).toBe("full");
+    // Sleep targets the sooner deadline and never goes negative.
+    expect(schedulerSleepMs(400, 1_000, 500)).toBe(100);
+    expect(schedulerSleepMs(600, 1_000, 500)).toBe(0);
+    expect(schedulerSleepMs(0, 1_000, null)).toBe(1_000);
   });
 
   it("a quiet cycle decays the failure counter so a stale breach cannot re-arm (issue #182 review)", () => {

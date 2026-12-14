@@ -194,14 +194,14 @@ export function resolvePersistenceFailedPause(input: {
   readonly pause: SafetyPauseRecord;
   readonly now: number;
 }): Effect.Effect<SafetyPauseRecord | null, never> {
-  if (
-    input.pause.resolvedAt !== null ||
-    input.pause.reason !== "settlement_persistence_failed"
-  ) {
+  if (input.pause.resolvedAt !== null || input.pause.reason !== "settlement_persistence_failed") {
     return Effect.succeed(null);
   }
   const resolved: SafetyPauseRecord = { ...input.pause, resolvedAt: input.now };
-  return input.db.saveSafetyPause(resolved).pipe(Effect.as(resolved), Effect.orElseSucceed(() => null));
+  return input.db.saveSafetyPause(resolved).pipe(
+    Effect.as(resolved),
+    Effect.orElseSucceed(() => null),
+  );
 }
 
 /** Hard cap for scheduler failure backoff (30 minutes). */
@@ -222,6 +222,31 @@ export function scheduledCycleDelayMs(scanIntervalMs: number, consecutiveFailure
   const cap = Math.max(base, SCHEDULED_CYCLE_MAX_DELAY_MS);
   const exponent = Math.min(Math.floor(consecutiveFailures), 20);
   return Math.min(base * 2 ** exponent, cap);
+}
+
+/**
+ * Due-check for the split-cadence scheduler (BR-9): a full scan wins ties,
+ * then a fast tick (when enabled, i.e. nextFastTickAt non-null). Pure so the
+ * wakeup policy is unit-testable without the program loop.
+ */
+export function schedulerDue(
+  now: number,
+  nextFullScanAt: number,
+  nextFastTickAt: number | null,
+): "full" | "fast" | null {
+  if (now >= nextFullScanAt) return "full";
+  if (nextFastTickAt !== null && now >= nextFastTickAt) return "fast";
+  return null;
+}
+
+/** Sleep until the sooner of the next full scan / fast tick (0 when already due). */
+export function schedulerSleepMs(
+  now: number,
+  nextFullScanAt: number,
+  nextFastTickAt: number | null,
+): number {
+  const next = nextFastTickAt === null ? nextFullScanAt : Math.min(nextFullScanAt, nextFastTickAt);
+  return Math.max(0, next - now);
 }
 
 /** Computes the bounded retry timestamp for a settlement attempt. */

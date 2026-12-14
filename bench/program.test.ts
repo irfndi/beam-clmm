@@ -21,7 +21,9 @@ import {
   shouldPenalizeAppliedProposalDenial,
   snapshotBucketTimestamp,
   paperSwapProbeInput,
+  applyFastTickPosition,
 } from "../engine/program.js";
+import { makePosition } from "./helpers.js";
 import type { ProposalBackoff } from "../engine/proposal-backoff.js";
 import type { AgentDecision, PoolState } from "../engine/types.js";
 import { ConfigService } from "../engine/config-service.js";
@@ -1387,5 +1389,66 @@ describe("rebalance benefit estimates", () => {
     });
     expect(wide.estimatedFeesUsd).toBeCloseTo(100); // ratio capped at 1.0
     expect(capped.estimatedFeesUsd).toBeCloseTo(50); // 50/100 = 0.5
+  });
+});
+
+describe("applyFastTickPosition (BR-9 shadow fast tick)", () => {
+  function baseInput(pos: ReturnType<typeof makePosition>) {
+    return {
+      pos,
+      activeBinId: 5000,
+      markedValue: null as number | null,
+      now: 1_000_000,
+      stopLossPct: 0.15,
+      trailingStopPct: 0.2,
+      confirmMs: 600_000,
+      shadow: true,
+      stopLossBreachSince: new Map<string, number>(),
+      trailingBreachSince: new Map<string, number>(),
+      shadowLastLogAt: new Map<string, number>(),
+    };
+  }
+
+  it("applies mark/peak/out-of-range-since without touching cycle counters", () => {
+    const pos = makePosition({
+      positionId: "pos-1",
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      highestValueUsd: null,
+    });
+    pos.oorCycleCount = 3;
+    const input = baseInput(pos);
+    applyFastTickPosition({ ...input, activeBinId: 5100, markedValue: 1_200 });
+    expect(pos.currentValueUsd).toBe(1_200);
+    expect(pos.highestValueUsd).toBe(1_200);
+    expect(pos.outOfRangeSince).toBe(1_000_000);
+    // Cycle counters are full-cycle-only: the fast tick must not advance them.
+    expect(pos.oorCycleCount).toBe(3);
+
+    // Back in range: since clears, an existing since is not overwritten while OOR.
+    applyFastTickPosition({ ...input, activeBinId: 5200, markedValue: null, now: 1_100_000 });
+    expect(pos.outOfRangeSince).toBe(1_000_000);
+    applyFastTickPosition({ ...input, activeBinId: 5000, markedValue: null, now: 1_200_000 });
+    expect(pos.outOfRangeSince).toBeNull();
+  });
+
+  it("tracks wall-clock stop-loss breaches and clears them when the breach ends", () => {
+    const pos = makePosition({
+      positionId: "pos-2",
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      highestValueUsd: null,
+    });
+    const input = baseInput(pos);
+    // -20% mark breaches the 15% stop-loss: breach tracking starts now.
+    applyFastTickPosition({ ...input, markedValue: 800 });
+    expect(input.stopLossBreachSince.get("pos-2")).toBe(1_000_000);
+    // Recovery above the floor clears the breach (no stale confirm carry-over).
+    applyFastTickPosition({ ...input, markedValue: 900, now: 1_100_000 });
+    expect(input.stopLossBreachSince.has("pos-2")).toBe(false);
   });
 });

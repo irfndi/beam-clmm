@@ -448,6 +448,34 @@ describe("ConfigService SCAN_INTERVAL_MS floor", () => {
   });
 });
 
+describe("ConfigService split cadence (BR-9)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to a disabled fast tick and off exit mode", async () => {
+    vi.stubEnv("FAST_TICK_INTERVAL_MS", undefined);
+    vi.stubEnv("FULL_SCAN_INTERVAL_MS", undefined);
+    vi.stubEnv("FAST_EXIT_MODE", undefined);
+    const cfg = await loadConfig();
+    expect(cfg.fastTickIntervalMs).toBe(0);
+    expect(cfg.fullScanIntervalMs).toBe(0);
+    expect(cfg.fastExitMode).toBe("off");
+  });
+
+  it("parses intervals and shadow mode; unknown modes fall back to off", async () => {
+    vi.stubEnv("FAST_TICK_INTERVAL_MS", "15000");
+    vi.stubEnv("FULL_SCAN_INTERVAL_MS", "600000");
+    vi.stubEnv("FAST_EXIT_MODE", "shadow");
+    const cfg = await loadConfig();
+    expect(cfg.fastTickIntervalMs).toBe(15_000);
+    expect(cfg.fullScanIntervalMs).toBe(600_000);
+    expect(cfg.fastExitMode).toBe("shadow");
+    vi.stubEnv("FAST_EXIT_MODE", "yolo");
+    expect((await loadConfig()).fastExitMode).toBe("off");
+  });
+});
+
 describe("ConfigService CHALLENGE_MODE presets", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

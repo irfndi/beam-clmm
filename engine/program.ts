@@ -231,6 +231,8 @@ import {
   safetyPauseBlockReason,
   resolvePersistenceFailedPause,
   scheduledCycleDelayMs,
+  schedulerDue,
+  schedulerSleepMs,
   shouldAutoResolveDailyDrawdownPause,
   shouldAutoResolveExecutionFailuresPause,
   decayExecutionFailureCounter,
@@ -560,6 +562,103 @@ const rebalanceParamsEquivalent = (
   if (a === undefined || b === undefined) return false;
   return a.newLowerBinId === b.newLowerBinId && a.newUpperBinId === b.newUpperBinId;
 };
+
+export interface FastTickPositionInput {
+  readonly pos: PositionRecord;
+  readonly activeBinId: number;
+  readonly markedValue: number | null;
+  readonly now: number;
+  readonly stopLossPct: number;
+  readonly trailingStopPct: number;
+  /** Sustained-breach window (wall clock) before the shadow would-exit fires. */
+  readonly confirmMs: number;
+  readonly shadow: boolean;
+  readonly stopLossBreachSince: Map<string, number>;
+  readonly trailingBreachSince: Map<string, number>;
+  readonly shadowLastLogAt: Map<string, number>;
+}
+
+const FAST_SHADOW_LOG_THROTTLE_MS = 300_000;
+
+/** Start/stop wall-clock breach tracking for one position+kind. */
+function trackBreach(
+  map: Map<string, number>,
+  positionId: string,
+  breached: boolean,
+  now: number,
+): void {
+  if (!breached) {
+    map.delete(positionId);
+    return;
+  }
+  if (!map.has(positionId)) map.set(positionId, now);
+}
+
+/**
+ * One held position's fast tick (BR-9): apply the fresh mark, peak, and
+ * out-of-range-since exactly as a full cycle would (minus cycle counters,
+ * alerts, snapshots, and fee accrual — those stay full-cycle-only), then
+ * update wall-clock breach tracking and log throttled shadow would-exits.
+ * Mutates `pos` in place like the full-cycle sync does; the caller persists.
+ */
+export function applyFastTickPosition(input: FastTickPositionInput): void {
+  const { pos } = input;
+  if (input.markedValue !== null) pos.currentValueUsd = input.markedValue;
+  const highest = pos.highestValueUsd ?? pos.depositedUsd;
+  if (pos.currentValueUsd > highest) pos.highestValueUsd = pos.currentValueUsd;
+  const inRange = input.activeBinId >= pos.lowerBinId && input.activeBinId <= pos.upperBinId;
+  if (!inRange) {
+    if (pos.outOfRangeSince === null) pos.outOfRangeSince = input.now;
+  } else {
+    pos.outOfRangeSince = null;
+  }
+  if (!input.shadow) return;
+  const lossPct =
+    pos.depositedUsd > 0 ? (pos.currentValueUsd - pos.depositedUsd) / pos.depositedUsd : 0;
+  trackBreach(
+    input.stopLossBreachSince,
+    pos.positionId,
+    pos.depositedUsd > 0 && lossPct < -input.stopLossPct,
+    input.now,
+  );
+  const peak = pos.highestValueUsd ?? pos.depositedUsd;
+  const drawdown = peak > 0 ? (peak - pos.currentValueUsd) / peak : 0;
+  trackBreach(
+    input.trailingBreachSince,
+    pos.positionId,
+    drawdown > input.trailingStopPct,
+    input.now,
+  );
+  const wouldExit = (
+    kind: "stop-loss" | "trailing-stop",
+    since: number | undefined,
+    detail: string,
+  ): void => {
+    if (since === undefined || input.now - since < input.confirmMs) return;
+    const logKey = `${pos.positionId}:${kind}`;
+    if (input.now - (input.shadowLastLogAt.get(logKey) ?? 0) < FAST_SHADOW_LOG_THROTTLE_MS) {
+      return;
+    }
+    input.shadowLastLogAt.set(logKey, input.now);
+    logger.info("Fast-tick shadow would-exit (not executed)", {
+      kind,
+      pool: pos.poolAddress,
+      positionId: pos.positionId,
+      breachMs: input.now - since,
+      detail,
+    });
+  };
+  wouldExit(
+    "stop-loss",
+    input.stopLossBreachSince.get(pos.positionId),
+    `loss ${(lossPct * 100).toFixed(1)}% exceeds ${(input.stopLossPct * 100).toFixed(0)}%`,
+  );
+  wouldExit(
+    "trailing-stop",
+    input.trailingBreachSince.get(pos.positionId),
+    `drawdown ${(drawdown * 100).toFixed(1)}% from peak $${peak.toFixed(2)}`,
+  );
+}
 
 /**
  * Counterpart to recordAppliedProposalRiskDenial for the approval side: any
@@ -11331,6 +11430,16 @@ export const program = Effect.gen(function* () {
 
   let shuttingDown = false;
   let consecutiveCycleFailures = 0;
+  const fullScanIntervalMs =
+    config.fullScanIntervalMs !== undefined && config.fullScanIntervalMs > 0
+      ? config.fullScanIntervalMs
+      : config.scanIntervalMs;
+  const fastTickIntervalMs =
+    config.fastTickIntervalMs !== undefined && config.fastTickIntervalMs > 0
+      ? config.fastTickIntervalMs
+      : 0;
+  const fastTickEnabled = fastTickIntervalMs > 0;
+  const fastExitShadow = config.fastExitMode === "shadow";
   const runScheduledCycle = Effect.gen(function* () {
     if (shuttingDown) return;
     if (reconcileRequestedPools.size > 0) {
@@ -11373,19 +11482,161 @@ export const program = Effect.gen(function* () {
         consecutiveCycleFailures++;
         console.error("Cycle error:", Cause.squash(cause), {
           consecutiveCycleFailures,
-          nextDelayMs: scheduledCycleDelayMs(config.scanIntervalMs, consecutiveCycleFailures),
+          nextDelayMs: scheduledCycleDelayMs(fullScanIntervalMs, consecutiveCycleFailures),
         });
       }),
     ),
   );
 
+  // ─── Split-cadence scheduler (BR-9, default-off) ───────────────────────────
+  // One fiber, due-checked wakes: full scans keep the legacy semantics
+  // (reconcile/fees/scan cycle + failure backoff); fast ticks (when enabled)
+  // only refresh held-pool marks/OOR/highest between full scans and, in
+  // shadow mode, log would-exits. With FAST_TICK_INTERVAL_MS unset this is
+  // behaviorally identical to the legacy fixed sleep.
+  let nextFullScanAt = Date.now() + scheduledCycleDelayMs(fullScanIntervalMs, 0);
+  let nextFastTickAt: number | null = fastTickEnabled ? Date.now() + fastTickIntervalMs : null;
+
+  // Wall-clock breach tracking for the shadow would-exit evaluation: the
+  // full-scan confirm-cycles debounce translated to sustained-breach time
+  // ((confirmCycles-1) × full-scan interval). Cycle counters are NOT touched.
+  const fastStopLossBreachSince = new Map<string, number>();
+  const fastTrailingBreachSince = new Map<string, number>();
+  const fastShadowLastLogAt = new Map<string, number>();
+
+  // Live batched marks for the fast tick, reusing its prefetched slot0
+  // (BR-9 PR-A1 pattern). Paper mode keeps last full-cycle values (shadow
+  // OOR/highest still update from the prefetched active bin).
+  const resolveFastTickMarks = (
+    held: ReadonlyArray<PositionRecord>,
+    prefetched: ReadonlyMap<
+      string,
+      { readonly state: PoolState; readonly sqrtPriceX96?: bigint | undefined }
+    >,
+  ): Effect.Effect<ReadonlyMap<string, number | null> | null, never, never> =>
+    Effect.gen(function* () {
+      if (config.paperTrading || adapter.getAllPositionValuesUsd === undefined) return null;
+      const walletAddress = adapter.getWalletAddress();
+      if (walletAddress === null) return null;
+      const quoteByPool = new Map<
+        string,
+        {
+          sqrtPriceX96: bigint;
+          token0: string;
+          token1: string;
+          token0Decimals: number;
+          token1Decimals: number;
+        }
+      >();
+      for (const pos of held) {
+        const key = pos.poolAddress.toLowerCase();
+        if (quoteByPool.has(key)) continue;
+        const entry = prefetched.get(key);
+        if (
+          entry?.sqrtPriceX96 !== undefined &&
+          entry.state.tokenXDecimals !== undefined &&
+          entry.state.tokenYDecimals !== undefined
+        ) {
+          quoteByPool.set(key, {
+            sqrtPriceX96: entry.sqrtPriceX96,
+            token0: entry.state.tokenX,
+            token1: entry.state.tokenY,
+            token0Decimals: entry.state.tokenXDecimals,
+            token1Decimals: entry.state.tokenYDecimals,
+          });
+        }
+      }
+      return yield* adapter
+        .getAllPositionValuesUsd(walletAddress, quoteByPool.size > 0 ? quoteByPool : undefined)
+        .pipe(Effect.orElseSucceed(() => null));
+    });
+
+  const runFastTick = (): Effect.Effect<void, never, never> =>
+    Effect.gen(function* () {
+      const held = [...trackedPositions.values()].filter(
+        (p) => p.paperExitedAt == null && p.closedAt == null,
+      );
+      if (held.length === 0) return;
+      if (adapter.getPoolStatesWithBins === undefined) return;
+      const poolAddresses = [...new Set(held.map((p) => p.poolAddress.toLowerCase()))];
+      const prefetched = yield* adapter
+        .getPoolStatesWithBins(poolAddresses)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (prefetched === null) return;
+      const marks = yield* resolveFastTickMarks(held, prefetched);
+      const now = Date.now();
+      const heldIds = new Set(held.map((p) => p.positionId));
+      for (const map of [fastStopLossBreachSince, fastTrailingBreachSince, fastShadowLastLogAt]) {
+        for (const key of map.keys()) {
+          if (!heldIds.has(key)) map.delete(key);
+        }
+      }
+      const confirmMs = Math.max(0, config.trailingStopConfirmCycles - 1) * fullScanIntervalMs;
+      for (const pos of held) {
+        const entry = prefetched.get(pos.poolAddress.toLowerCase());
+        if (entry === undefined) continue;
+        applyFastTickPosition({
+          pos,
+          activeBinId: entry.state.activeBinId,
+          markedValue:
+            pos.positionPubKey != null && marks !== null
+              ? (marks.get(pos.positionPubKey) ?? null)
+              : null,
+          now,
+          stopLossPct: config.stopLossPct,
+          trailingStopPct: config.trailingStopPct,
+          confirmMs,
+          shadow: fastExitShadow,
+          stopLossBreachSince: fastStopLossBreachSince,
+          trailingBreachSince: fastTrailingBreachSince,
+          shadowLastLogAt: fastShadowLastLogAt,
+        });
+        yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+      }
+    });
+
   const schedulerFiber = yield* Effect.forkChild(
     Effect.forever(
-      Effect.suspend(() =>
-        Effect.sleep(scheduledCycleDelayMs(config.scanIntervalMs, consecutiveCycleFailures)).pipe(
-          Effect.andThen(runScheduledCycle),
-        ),
-      ),
+      Effect.suspend(() => {
+        const now = Date.now();
+        return Effect.sleep(schedulerSleepMs(now, nextFullScanAt, nextFastTickAt)).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              const wake = Date.now();
+              const due = schedulerDue(wake, nextFullScanAt, nextFastTickAt);
+              if (due === "full") {
+                return runScheduledCycle.pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      nextFullScanAt =
+                        Date.now() +
+                        scheduledCycleDelayMs(fullScanIntervalMs, consecutiveCycleFailures);
+                      if (nextFastTickAt !== null) {
+                        nextFastTickAt = Math.max(nextFastTickAt, Date.now() + fastTickIntervalMs);
+                      }
+                    }),
+                  ),
+                );
+              }
+              if (due === "fast") {
+                return runFastTick().pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() => {
+                      console.error("Fast tick error:", Cause.squash(cause));
+                    }),
+                  ),
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      nextFastTickAt = Date.now() + fastTickIntervalMs;
+                    }),
+                  ),
+                );
+              }
+              return Effect.void;
+            }),
+          ),
+        );
+      }),
     ),
   );
   // The signal handlers run outside the effect runtime, so the shutdown fork

@@ -160,6 +160,15 @@ export interface AppConfig {
   readonly maxConsecutiveExecutionFailures: number;
   readonly agentInstanceId: string;
   readonly scanIntervalMs: number;
+  /** Full-scan cadence when split from the legacy single interval (BR-9).
+   *  Absent/0 = fall back to scanIntervalMs. Env `FULL_SCAN_INTERVAL_MS`. */
+  readonly fullScanIntervalMs?: number;
+  /** Fast-tick cadence for held-pool marks only (BR-9); absent/0 = disabled.
+   *  Env `FAST_TICK_INTERVAL_MS`. */
+  readonly fastTickIntervalMs?: number;
+  /** Fast-tick exit behavior: "off" (default) or "shadow" (log would-exits,
+   *  never execute). Execution requires a later promotion. Env `FAST_EXIT_MODE`. */
+  readonly fastExitMode?: "off" | "shadow";
   readonly minPoolTvlUsd: number;
   readonly minFeeIlRatio: number;
   /** Estimated round-trip on-chain gas (mint+collect+burn) for one position, USD.
@@ -621,6 +630,12 @@ export interface AppConfig {
 
 export class ConfigService extends Context.Service<ConfigService, AppConfig>()("ConfigService") {}
 
+/** FAST_EXIT_MODE parse: only the exact "shadow" opt-in counts; anything
+ *  else (including unset) is "off" (BR-9 default-off). */
+function parseFastExitMode(raw: string): "off" | "shadow" {
+  return raw === "shadow" ? "shadow" : "off";
+}
+
 function validatedNumber(name: string, min: number, fallback: number, max?: number) {
   return Config.Number(name).pipe(
     Effect.map((n) => {
@@ -982,6 +997,14 @@ const loadConfig = Effect.gen(function* () {
     2_000,
     challengeMode ? 15_000 : 600_000,
   );
+  // BR-9 split cadence (default-off): 0/absent keeps the legacy single
+  // interval for both the full scan and the (disabled) fast tick.
+  const fullScanIntervalMs = yield* validatedNumber("FULL_SCAN_INTERVAL_MS", 0, 0);
+  const fastTickIntervalMs = yield* validatedNumber("FAST_TICK_INTERVAL_MS", 0, 0);
+  const fastExitModeRaw = yield* Config.String("FAST_EXIT_MODE").pipe(
+    Effect.orElseSucceed(() => "off"),
+  );
+  const fastExitMode = parseFastExitMode(fastExitModeRaw);
   const minPoolTvlUsd = yield* validatedNumber(
     "MIN_POOL_TVL_USD",
     0,
@@ -1785,6 +1808,9 @@ const loadConfig = Effect.gen(function* () {
     maxConsecutiveExecutionFailures,
     agentInstanceId,
     scanIntervalMs,
+    fullScanIntervalMs,
+    fastTickIntervalMs,
+    fastExitMode,
     minPoolTvlUsd,
     challengeMode,
     challengeDrawdownExitPct,
