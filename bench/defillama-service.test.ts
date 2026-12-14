@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   buildUniverse,
   clearDefiLlamaCache,
@@ -189,6 +189,50 @@ describe("getDefiLlamaPoolStats", () => {
     expect(await getDefiLlamaPoolStats(input, failing)).toBeNull();
     expect(await getDefiLlamaPoolStats(input, failing)).toBeNull();
     expect(calls).toBe(1);
+  });
+
+  it("fails over to the next endpoint when the primary is down", async () => {
+    const seen: string[] = [];
+    const fetchImpl = async (input: string | URL | Request) => {
+      const url =
+        input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      seen.push(url);
+      if (url.startsWith("https://primary.example/")) throw new Error("down");
+      return Response.json(payload([row()]));
+    };
+    const stats = await getDefiLlamaPoolStats(
+      { poolAddress: V3_POOL, tokenX: WETH, tokenY: USDC, tickSpacing: 10 },
+      {
+        endpoints: ["https://primary.example/pools", "https://secondary.example/pools"],
+        fetchImpl,
+      },
+    );
+    expect(stats).not.toBeNull();
+    expect(seen[0]).toContain("primary.example");
+    expect(seen[1]).toContain("secondary.example");
+  });
+
+  it("serves stale cache only within 2xTTL after a failed refresh", async () => {
+    vi.stubEnv("DEFILLAMA_TTL_MS", "60000");
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const input = { poolAddress: V3_POOL, tokenX: WETH, tokenY: USDC, tickSpacing: 10 };
+      const ok = { fetchImpl: async () => Response.json(payload([row()])) };
+      const failing = {
+        fetchImpl: async () => {
+          throw new Error("down");
+        },
+      };
+      expect(await getDefiLlamaPoolStats(input, ok)).not.toBeNull();
+      now += 90_000; // 1.5xTTL: refresh fails, stale (<=2xTTL) still served
+      expect(await getDefiLlamaPoolStats(input, failing)).not.toBeNull();
+      now += 40_000; // 130s > 2xTTL: stale no longer served as measured data
+      expect(await getDefiLlamaPoolStats(input, failing)).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reuses one cached universe across calls", async () => {

@@ -7,6 +7,7 @@ import { NATIVE_MINT } from "./constants.js";
 import { createLogger } from "./logger.js";
 import { ACTIVE_CHAIN_ID } from "./chain-registry.js";
 import { isAddress } from "viem";
+import { dedupeRpcUrls, splitEndpointList } from "./rpc-transport.js";
 
 /**
  * Krystal LP explorer — the primary pool-stats source on Robinhood Chain.
@@ -263,8 +264,29 @@ function staleOrEmptyUniverse(now: number): ReadonlyMap<string, KrystalPoolStats
     : new Map();
 }
 
+/** Ordered base pool: explicit options, then KRYSTAL_API_URLS, then the
+ *  singular KRYSTAL_API_URL, then the default — deduped, trailing slashes
+ *  stripped. Primary-first failover (same semantics as RPC pooling). */
+function resolveKrystalBases(options: {
+  readonly baseUrl?: string;
+  readonly baseUrls?: ReadonlyArray<string>;
+}): string[] {
+  const bases = dedupeRpcUrls([
+    ...(options.baseUrls ?? []),
+    ...(options.baseUrl !== undefined ? [options.baseUrl] : []),
+    ...splitEndpointList(process.env.KRYSTAL_API_URLS),
+    ...(process.env.KRYSTAL_API_URL !== undefined ? [process.env.KRYSTAL_API_URL] : []),
+    DEFAULT_API_URL,
+  ]).map((base) => base.replace(/\/+$/, ""));
+  return bases.filter((base) => base.length > 0);
+}
+
 export async function fetchKrystalUniverse(
-  options: { readonly baseUrl?: string; readonly fetchImpl?: FetchLike } = {},
+  options: {
+    readonly baseUrl?: string;
+    readonly baseUrls?: ReadonlyArray<string>;
+    readonly fetchImpl?: FetchLike;
+  } = {},
 ): Promise<ReadonlyMap<string, KrystalPoolStats>> {
   const now = Date.now();
   if (universeCache !== null && now - universeCache.fetchedAt < UNIVERSE_TTL_MS) {
@@ -274,42 +296,39 @@ export async function fetchKrystalUniverse(
     return staleOrEmptyUniverse(now);
   }
   const fetchImpl = options.fetchImpl ?? fetch;
-  const base = (options.baseUrl ?? process.env.KRYSTAL_API_URL ?? DEFAULT_API_URL)
-    .trim()
-    .replace(/\/+$/, "");
-  const url =
-    `${base}/all/v2/lp_explorer/top_pools` +
-    `?chainId=${ACTIVE_CHAIN_ID}&protocols=uniswapv2,uniswapv3,uniswapv4&quoteSymbols=usd` +
-    `&limit=500&skipCheckAutomation=true`;
-  try {
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-    if (!response.ok) {
-      logger.warn("Krystal universe fetch rejected", { status: response.status });
-      retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
-      return staleOrEmptyUniverse(now);
+  for (const base of resolveKrystalBases(options)) {
+    const url =
+      `${base}/all/v2/lp_explorer/top_pools` +
+      `?chainId=${ACTIVE_CHAIN_ID}&protocols=uniswapv2,uniswapv3,uniswapv4&quoteSymbols=usd` +
+      `&limit=500&skipCheckAutomation=true`;
+    try {
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      if (!response.ok) {
+        logger.warn("Krystal universe fetch rejected", { status: response.status });
+        continue;
+      }
+      const raw: unknown = await response.json();
+      const result = isObject(raw) ? raw.result : null;
+      if (!Array.isArray(result)) {
+        logger.warn("Krystal universe response malformed");
+        continue;
+      }
+      // SAFETY: Array.isArray narrows result to an array; elements are still
+      // untrusted JSON and fillUniverseFromResult validates each entry.
+      const pools = fillUniverseFromResult(result as unknown[]);
+      universeCache = { fetchedAt: Date.now(), pools };
+      retryAfterAt = 0;
+      pruneStaleLastKnown();
+      logger.info("Krystal universe refreshed", { count: pools.size });
+      return pools;
+    } catch (e) {
+      logger.warn("Krystal universe fetch failed", {
+        error: e instanceof Error ? e.message : String(e),
+      });
     }
-    const raw: unknown = await response.json();
-    const result = isObject(raw) ? raw.result : null;
-    if (!Array.isArray(result)) {
-      logger.warn("Krystal universe response malformed");
-      retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
-      return staleOrEmptyUniverse(now);
-    }
-    // SAFETY: Array.isArray narrows result to an array; elements are still
-    // untrusted JSON and fillUniverseFromResult validates each entry.
-    const pools = fillUniverseFromResult(result as unknown[]);
-    universeCache = { fetchedAt: Date.now(), pools };
-    retryAfterAt = 0;
-    pruneStaleLastKnown();
-    logger.info("Krystal universe refreshed", { count: pools.size });
-    return pools;
-  } catch (e) {
-    logger.warn("Krystal universe fetch failed", {
-      error: e instanceof Error ? e.message : String(e),
-    });
-    retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
-    return universeCache?.pools ?? new Map();
   }
+  retryAfterAt = Date.now() + UNIVERSE_TTL_MS;
+  return staleOrEmptyUniverse(now);
 }
 
 // ─── Effect service wiring ────────────────────────────────────────────────────

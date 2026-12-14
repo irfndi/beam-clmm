@@ -157,6 +157,10 @@ export const CopySignalLive = Layer.effect(
     // Fetch the signal feed at most once per staleness window instead of once
     // per pool per cycle; the raw feed is shared by every pool in the cycle.
     let cachedFeed: { readonly fetchedAt: number; readonly raw: unknown } | null = null;
+    // Negative cache: a failed fetch suppresses refetches for this long, so a
+    // down endpoint isn't retried (with backoff) once per pool per cycle.
+    let feedFailedAt = 0;
+    const NEGATIVE_CACHE_MS = 60_000;
     const getBoost = (poolAddress: string, now: number): Effect.Effect<CopySignalResult, never> => {
       if (!settings.enabled || settings.endpoint.length === 0 || settings.wallets.length === 0) {
         return Effect.succeed({ boost: 0, wallets: [], ignored: 0 });
@@ -165,13 +169,16 @@ export const CopySignalLive = Layer.effect(
         fetchSignals(settings).pipe(
           Effect.map((raw) => {
             cachedFeed = { fetchedAt: now, raw };
+            feedFailedAt = 0;
             return raw;
           }),
         );
       const feed =
         cachedFeed !== null && now - cachedFeed.fetchedAt < settings.staleMs
           ? Effect.succeed(cachedFeed.raw)
-          : fetchFeed();
+          : feedFailedAt > 0 && now - feedFailedAt < NEGATIVE_CACHE_MS
+            ? Effect.succeed(cachedFeed?.raw ?? null)
+            : fetchFeed();
       return feed.pipe(
         Effect.map((raw) => {
           const allowed = new Set(settings.wallets);
@@ -197,6 +204,7 @@ export const CopySignalLive = Layer.effect(
         }),
         Effect.catch((error) =>
           Effect.sync(() => {
+            feedFailedAt = now;
             logger.warn("Copy-signal fetch failed; continuing without boost", {
               error: String(error),
             });

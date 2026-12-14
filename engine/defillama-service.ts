@@ -2,6 +2,7 @@
 import { createLogger } from "./logger.js";
 import type { PoolState } from "./types.js";
 import { ACTIVE_CHAIN_ID } from "./chain-registry.js";
+import { dedupeRpcUrls, splitEndpointList } from "./rpc-transport.js";
 
 /**
  * DefiLlama yields — MEASURED fee income for Uniswap v3 pools, used when
@@ -73,6 +74,7 @@ export type FetchLike = (input: string | URL | Request, init?: RequestInit) => P
 
 export interface DefiLlamaFetchOptions {
   readonly endpoint?: string | undefined;
+  readonly endpoints?: ReadonlyArray<string> | undefined;
   readonly fetchImpl?: FetchLike | undefined;
 }
 
@@ -208,6 +210,29 @@ async function refreshUniverse(
   }
 }
 
+/** Ordered endpoint pool: explicit options, then DEFILLAMA_ENDPOINTS, then
+ *  the singular DEFILLAMA_ENDPOINT, then the default — deduped. Program
+ *  always passes `endpoint` (config default), so env entries follow it and
+ *  are tried when the primary fails, mirroring RPC pooling. */
+function resolveEndpoints(options: DefiLlamaFetchOptions): string[] {
+  return dedupeRpcUrls([
+    ...(options.endpoints ?? []),
+    ...(options.endpoint !== undefined ? [options.endpoint] : []),
+    ...splitEndpointList(process.env.DEFILLAMA_ENDPOINTS),
+    ...(process.env.DEFILLAMA_ENDPOINT !== undefined ? [process.env.DEFILLAMA_ENDPOINT] : []),
+    DEFAULT_ENDPOINT,
+  ]);
+}
+
+/** Stale-cache policy aligned with Krystal: serve the last universe only
+ *  within 2×TTL of its fetch; older means the data is no longer trustworthy
+ *  as "measured" and callers fall through honestly. */
+function staleOrEmptyUniverse(now: number): ReadonlyMap<string, ReadonlyArray<UniverseRow>> {
+  return universeCache !== null && now - universeCache.fetchedAt <= universeTtlMs() * 2
+    ? universeCache.byKey
+    : new Map();
+}
+
 async function fetchUniverse(
   chain: string,
   options: DefiLlamaFetchOptions,
@@ -217,18 +242,19 @@ async function fetchUniverse(
     return universeCache.byKey;
   }
   if (now < retryAfterAt) {
-    return universeCache?.byKey ?? new Map();
+    return staleOrEmptyUniverse(now);
   }
   const fetchImpl = options.fetchImpl ?? fetch;
-  const endpoint = (options.endpoint ?? process.env.DEFILLAMA_ENDPOINT ?? DEFAULT_ENDPOINT).trim();
-  const byKey = await refreshUniverse(chain, fetchImpl, endpoint);
-  if (byKey === null) {
-    retryAfterAt = Date.now() + FAILURE_BACKOFF_MS;
-    return universeCache?.byKey ?? new Map();
+  for (const endpoint of resolveEndpoints(options)) {
+    const byKey = await refreshUniverse(chain, fetchImpl, endpoint);
+    if (byKey !== null) {
+      universeCache = { fetchedAt: Date.now(), byKey };
+      retryAfterAt = 0;
+      return byKey;
+    }
   }
-  universeCache = { fetchedAt: Date.now(), byKey };
-  retryAfterAt = 0;
-  return byKey;
+  retryAfterAt = Date.now() + FAILURE_BACKOFF_MS;
+  return staleOrEmptyUniverse(now);
 }
 
 /**

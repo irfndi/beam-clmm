@@ -352,7 +352,6 @@ export interface AppConfig {
   readonly geckoTerminalEnabled?: boolean;
   /** Krystal LP explorer as the primary measured-fee stats source. */
   readonly krystalEnabled?: boolean;
-  readonly krystalApiUrl?: string;
   /** DefiLlama yields as the measured-fee tier behind Krystal (Base Uniswap v3
    *  only). Default true; absent = active. Needed because api.krystal.app is
    *  Cloudflare-challenged from datacenter IPs. */
@@ -618,7 +617,6 @@ export interface AppConfig {
   readonly copySignalWallets?: ReadonlyArray<string>;
   readonly copySignalsStaleMs?: number;
   readonly copySignalsMaxBoost?: number;
-
 }
 
 export class ConfigService extends Context.Service<ConfigService, AppConfig>()("ConfigService") {}
@@ -1090,10 +1088,6 @@ const loadConfig = Effect.gen(function* () {
   const krystalEnabled = yield* Config.Boolean("KRYSTAL_ENABLED").pipe(
     Effect.orElseSucceed(() => true),
   );
-  const krystalApiUrl = yield* Config.String("KRYSTAL_API_URL").pipe(
-    Effect.orElseSucceed(() => "https://api.krystal.app"),
-  );
-
   // ─── DefiLlama yields (measured-fee tier behind Krystal) ────────────────
   // Base Uniswap v3 only: `apyBase` is fee income computed from on-chain fee
   // growth, so the fee/IL gate runs on measured data when Krystal is blocked.
@@ -1884,7 +1878,6 @@ const loadConfig = Effect.gen(function* () {
     entryV4Enabled,
     geckoTerminalEnabled,
     krystalEnabled,
-    krystalApiUrl,
     defillamaEnabled,
     dexscreenerEnabled,
     defillamaEndpoint,
