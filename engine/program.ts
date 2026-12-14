@@ -189,7 +189,12 @@ import type {
   TokenCandidateRecord,
   MemoryEntry,
 } from "./types.js";
-import { enterSizeUsd, isFeeMeasuredStatsSource, rebalanceParamsOf } from "./types.js";
+import {
+  enterSizeUsd,
+  isFeeMeasuredStatsSource,
+  proposalRetentionDeadline,
+  rebalanceParamsOf,
+} from "./types.js";
 
 import type {
   AgentPositionState,
@@ -500,18 +505,27 @@ export function toAgentPositionState(pos: PositionRecord, now: number): AgentPos
 }
 
 // Consume an applied queued proposal only once its outcome is final: after
-// successful execution, or when the applied decision is a non-executing HOLD.
-// Failed executions retain the proposal so it can be retried on a later cycle.
-// Risk-engine denials are handled separately (reject + drop) before this runs.
+// successful execution (marked `executed`, retained for audit until its
+// retention deadline — #19), or when the applied decision is a non-executing
+// HOLD (dequeued: nothing executed). Failed executions retain the proposal so
+// it can be retried on a later cycle. Risk-engine denials are handled
+// separately (reject + drop) before this runs. State doubles without
+// markProposalExecuted fall back to dequeuing on execution.
 export const finalizeAppliedProposal = (
-  agentState: Pick<AgentStateApi, "dequeueProposals">,
+  agentState: Pick<AgentStateApi, "dequeueProposals"> &
+    Partial<Pick<AgentStateApi, "markProposalExecuted">>,
   appliedQueuedProposalId: string | undefined,
   executed: boolean,
   action: ActionType,
-): Effect.Effect<void> =>
-  appliedQueuedProposalId !== undefined && (executed || action === "HOLD")
+): Effect.Effect<void> => {
+  if (appliedQueuedProposalId === undefined) return Effect.void;
+  if (executed && agentState.markProposalExecuted !== undefined) {
+    return agentState.markProposalExecuted(appliedQueuedProposalId).pipe(Effect.ignore);
+  }
+  return executed || action === "HOLD"
     ? agentState.dequeueProposals([appliedQueuedProposalId]).pipe(Effect.ignore)
     : Effect.void;
+};
 
 /**
  * True when an applied proposal changes executable behavior vs the deterministic
@@ -4964,6 +4978,7 @@ export const program = Effect.gen(function* () {
           minObservationMs: config.candidateMinObservationMs,
         },
         maxMarketDataAgeMs: config.maxMarketDataAgeMs,
+        isTokenBlacklisted: (mint) => blacklist.isTokenBlacklisted(mint),
       });
       for (const candidate of advanced.updatedCandidates) {
         autonomousCandidatePoolAddresses.add(candidate.poolAddress);
@@ -7287,7 +7302,13 @@ export const program = Effect.gen(function* () {
       const p = proposals[i];
       if (!p) continue;
       if (p.poolAddress !== poolAddress) continue;
-      if (isProposalStale(p, staleMs, now)) continue;
+      // Approved rows stay consumable through their retention grace (#19):
+      // a human approval near the TTL must not be discarded as stale.
+      const stale =
+        p.status === "approved"
+          ? now > proposalRetentionDeadline(p)
+          : isProposalStale(p, staleMs, now);
+      if (stale) continue;
       if (mode === "supervised") {
         if (p.status === "approved") return p;
       } else {

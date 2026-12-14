@@ -18,6 +18,11 @@ export interface AdvanceScreenedCandidatesInput {
   readonly now: number;
   readonly policy: CandidatePolicy;
   readonly maxMarketDataAgeMs: number;
+  /** Local token blacklist probe (#19): a blacklisted candidate mint is a
+   *  hard safety failure (`rejected`). On-chain token-risk probes stay at
+   *  decision time (`checkTokenRiskStage`); this stage only mirrors the
+   *  operator's configured blacklist. Absent = no blacklist signal. */
+  readonly isTokenBlacklisted?: ((mint: string) => boolean) | undefined;
 }
 
 export interface ScreenedCandidateAdvance {
@@ -64,7 +69,10 @@ export function advanceScreenedCandidates(
         kind: "scan",
         observedAt: input.now,
         health: evaluateCandidateHealth({
-          safety: { kind: "safe" },
+          safety:
+            input.isTokenBlacklisted?.(tokenMint) === true
+              ? { kind: "hard_safety_failure", reason: `token ${tokenMint} blacklisted` }
+              : { kind: "safe" },
           priceEvidence: input.priceEvidence,
           requiredMints: [pool.tokenX, pool.tokenY],
           now: input.now,
