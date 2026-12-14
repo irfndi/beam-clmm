@@ -197,10 +197,13 @@ let universeCache: UniverseCache | null = null;
 /** After a failed fetch, skip refetching until this instant (BR): previously
  *  every pool in every cycle retried a 403ing endpoint immediately. */
 let retryAfterAt = 0;
+/** In-flight universe fetch shared by concurrent callers (one wire fetch). */
+let universeInflight: Promise<ReadonlyMap<string, KrystalPoolStats>> | null = null;
 
 export function clearKrystalCache(): void {
   universeCache = null;
   retryAfterAt = 0;
+  universeInflight = null;
 }
 // Last-known stats per pool, kept beyond the universe window — when a pool
 // drops out of Krystal's top-500 (e.g. a crash collapsing its volume), the
@@ -295,6 +298,22 @@ export async function fetchKrystalUniverse(
   if (now < retryAfterAt) {
     return staleOrEmptyUniverse(now);
   }
+  if (universeInflight !== null) return universeInflight;
+  const inflight = fetchKrystalUniverseOnce(options);
+  universeInflight = inflight;
+  try {
+    return await inflight;
+  } finally {
+    if (universeInflight === inflight) universeInflight = null;
+  }
+}
+
+async function fetchKrystalUniverseOnce(options: {
+  readonly baseUrl?: string;
+  readonly baseUrls?: ReadonlyArray<string>;
+  readonly fetchImpl?: FetchLike;
+}): Promise<ReadonlyMap<string, KrystalPoolStats>> {
+  const now = Date.now();
   const fetchImpl = options.fetchImpl ?? fetch;
   for (const base of resolveKrystalBases(options)) {
     const url =

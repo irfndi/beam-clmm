@@ -194,8 +194,7 @@ describe("getDefiLlamaPoolStats", () => {
   it("fails over to the next endpoint when the primary is down", async () => {
     const seen: string[] = [];
     const fetchImpl = async (input: string | URL | Request) => {
-      const url =
-        input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       seen.push(url);
       if (url.startsWith("https://primary.example/")) throw new Error("down");
       return Response.json(payload([row()]));
@@ -233,6 +232,23 @@ describe("getDefiLlamaPoolStats", () => {
       nowSpy.mockRestore();
       vi.unstubAllEnvs();
     }
+  });
+
+  it("shares one in-flight universe fetch across concurrent pool lookups", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return Response.json(payload([row()]));
+    };
+    const input = { poolAddress: V3_POOL, tokenX: WETH, tokenY: USDC, tickSpacing: 10 };
+    const [a, b] = await Promise.all([
+      getDefiLlamaPoolStats(input, { fetchImpl }),
+      getDefiLlamaPoolStats(input, { fetchImpl }),
+    ]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(calls).toBe(1);
   });
 
   it("reuses one cached universe across calls", async () => {

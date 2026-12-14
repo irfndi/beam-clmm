@@ -56,6 +56,38 @@ describe("Krystal universe fetch backoff (BR)", () => {
     expect(calls).toBe(1);
   });
 
+  it("shares one in-flight fetch across concurrent callers", async () => {
+    vi.stubEnv("KRYSTAL_API_URLS", "");
+    vi.stubEnv("KRYSTAL_API_URL", "");
+    try {
+      let calls = 0;
+      const fetchImpl = async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return Response.json({
+          result: [
+            {
+              poolAddress: "0xPool",
+              tvlUsd: 100,
+              stat24h: { volumeUsd: 10, feeUsd: 1, apr: 5 },
+              token0: { symbol: "A", address: "0xaaa" },
+              token1: { symbol: "B", address: "0xbbb" },
+            },
+          ],
+        });
+      };
+      const [a, b] = await Promise.all([
+        fetchKrystalUniverse({ fetchImpl }),
+        fetchKrystalUniverse({ fetchImpl }),
+      ]);
+      expect(a.size).toBe(1);
+      expect(b.size).toBe(1);
+      expect(calls).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("fails over to the next base URL when the primary rejects", async () => {
     vi.stubEnv("KRYSTAL_API_URLS", "");
     vi.stubEnv("KRYSTAL_API_URL", "");

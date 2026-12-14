@@ -94,10 +94,13 @@ let universeCache: UniverseCache | null = null;
 /** After a failed fetch, skip refetching until this instant (BR): previously
  *  every pool in every cycle retried a failing 2.2MB download. */
 let retryAfterAt = 0;
+/** In-flight universe fetch shared by concurrent callers (one 2.2MB download). */
+let universeInflight: Promise<ReadonlyMap<string, ReadonlyArray<UniverseRow>>> | null = null;
 
 export function clearDefiLlamaCache(): void {
   universeCache = null;
   retryAfterAt = 0;
+  universeInflight = null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -244,6 +247,21 @@ async function fetchUniverse(
   if (now < retryAfterAt) {
     return staleOrEmptyUniverse(now);
   }
+  if (universeInflight !== null) return universeInflight;
+  const inflight = fetchUniverseOnce(chain, options);
+  universeInflight = inflight;
+  try {
+    return await inflight;
+  } finally {
+    if (universeInflight === inflight) universeInflight = null;
+  }
+}
+
+async function fetchUniverseOnce(
+  chain: string,
+  options: DefiLlamaFetchOptions,
+): Promise<ReadonlyMap<string, ReadonlyArray<UniverseRow>>> {
+  const now = Date.now();
   const fetchImpl = options.fetchImpl ?? fetch;
   for (const endpoint of resolveEndpoints(options)) {
     const byKey = await refreshUniverse(chain, fetchImpl, endpoint);
