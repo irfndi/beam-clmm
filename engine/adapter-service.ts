@@ -1853,10 +1853,11 @@ export const AdapterLive = Layer.effect(
     async function v3PoolQuoteState(poolAddress: Address): Promise<PoolQuoteState> {
       const poolKey = poolAddress.toLowerCase();
       const cached = v3ImmutableCache.get(poolKey);
-      const names: ReadonlyArray<"token0" | "token1" | "fee" | "tickSpacing" | "slot0" | "liquidity"> =
-        cached
-          ? ["fee", "slot0", "liquidity"]
-          : ["token0", "token1", "fee", "tickSpacing", "slot0", "liquidity"];
+      const names: ReadonlyArray<
+        "token0" | "token1" | "fee" | "tickSpacing" | "slot0" | "liquidity"
+      > = cached
+        ? ["fee", "slot0", "liquidity"]
+        : ["token0", "token1", "fee", "tickSpacing", "slot0", "liquidity"];
       const results = await aggregate3Read(
         names.map((functionName) => ({
           target: poolAddress,
@@ -1874,9 +1875,7 @@ export const AdapterLive = Layer.effect(
         return r === undefined || !r.success;
       });
       if (failed.length > 0) {
-        throw new Error(
-          `v3PoolQuoteState: ${failed.join(",")} read failed for ${poolAddress}`,
-        );
+        throw new Error(`v3PoolQuoteState: ${failed.join(",")} read failed for ${poolAddress}`);
       }
       const must = (name: string): (typeof results)[number] => {
         const r = byName.get(name);
@@ -2241,26 +2240,38 @@ export const AdapterLive = Layer.effect(
      * external mint/burn is picked up next cycle, and our own successful
      * broadcasts drop the cache immediately (see sendTx).
      */
-    const enumerationCache = new Map<
+    // 30s wallet snapshots (balance USD + holdings map), invalidated after
+    // our own broadcasts via dropEnumerationCache. The services contract
+    // documents this 30s TTL for getWalletBalanceUsd — previously no cache
+    // existed and every call re-read native+stable balances.
+    const walletBalanceCache = new KeyedCache<string, number>({
+      ttlMs: ENUMERATION_CACHE_TTL_MS,
+      maxEntries: 4,
+    });
+    const walletHoldingsCache = new KeyedCache<
       string,
-      { v3: ReadonlyArray<Position>; v4: ReadonlyArray<Position>; at: number }
-    >();
+      ReadonlyMap<string, { amountAtomic: bigint; decimals: number }>
+    >({ ttlMs: ENUMERATION_CACHE_TTL_MS, maxEntries: 4 });
+
+    const enumerationCache = new KeyedCache<
+      string,
+      { v3: ReadonlyArray<Position>; v4: ReadonlyArray<Position> }
+    >({ ttlMs: ENUMERATION_CACHE_TTL_MS, maxEntries: 8 });
 
     async function positionsEnumeration(
       owner: Address,
     ): Promise<{ v3: ReadonlyArray<Position>; v4: ReadonlyArray<Position> }> {
-      const ownerKey = owner.toLowerCase();
-      const cached = enumerationCache.get(ownerKey);
-      if (cached !== undefined && Date.now() - cached.at < ENUMERATION_CACHE_TTL_MS) {
-        return { v3: cached.v3, v4: cached.v4 };
-      }
-      const [v3, v4] = await Promise.all([v3PositionsOf(owner), v4PositionsOf(owner)]);
-      enumerationCache.set(ownerKey, { v3, v4, at: Date.now() });
-      return { v3, v4 };
+      return enumerationCache.get(owner.toLowerCase(), async () => {
+        const [v3, v4] = await Promise.all([v3PositionsOf(owner), v4PositionsOf(owner)]);
+        return { v3, v4 };
+      });
     }
 
     function dropEnumerationCache(): void {
       enumerationCache.clear();
+      // Own broadcasts also invalidate wallet balance/holdings snapshots.
+      walletBalanceCache.clear();
+      walletHoldingsCache.clear();
     }
 
     /** Find a registered v4 pool for a token pair (either order). */
@@ -3996,9 +4007,18 @@ export const AdapterLive = Layer.effect(
      * ponytail: full-log scan on first call; a subgraph indexer replaces this
      * when pool counts grow.
      */
-    let discoveredPoolCache: DiscoveredPool[] | null = null;
+    // 30m TTL (was: process-life ∞ — pools created after boot stayed
+    // invisible to discovery until restart). KeyedCache also dedups
+    // concurrent first scans; failures are never cached.
+    const discoveredPoolCache = new KeyedCache<string, DiscoveredPool[]>({
+      ttlMs: 30 * 60_000,
+      maxEntries: 1,
+    });
     async function discoverAllV3Pools(): Promise<DiscoveredPool[]> {
-      if (discoveredPoolCache !== null) return discoveredPoolCache;
+      return discoveredPoolCache.get("all", discoverAllV3PoolsUncached);
+    }
+
+    async function discoverAllV3PoolsUncached(): Promise<DiscoveredPool[]> {
       const latest = await publicClient.getBlockNumber();
       // Public RPC times out on 100k-block log queries; 10k chunks work.
       // Window: env DISCOVERY_BLOCK_WINDOW (default 2M blocks ≈ recent pools);
@@ -4042,9 +4062,9 @@ export const AdapterLive = Layer.effect(
           });
         }
       }
-      discoveredPoolCache = [...pools.values()];
-      logger.info("discovered v3 pools", { count: discoveredPoolCache.length });
-      return discoveredPoolCache;
+      const discovered = [...pools.values()];
+      logger.info("discovered v3 pools", { count: discovered.length });
+      return discovered;
     }
 
     return {
@@ -4058,120 +4078,133 @@ export const AdapterLive = Layer.effect(
       getWalletBalanceUsd: () =>
         Effect.gen(function* () {
           if (!walletAddress) return 0;
-          const [nativeWei, stable] = yield* Effect.tryPromise(async () => {
-            const [n, s] = await Promise.all([
-              getBalance(NATIVE_MINT, walletAddress),
-              getBalance(STABLECOIN_MINT, walletAddress),
-            ]);
-            return [n, s] as const;
-          });
-          const ethPrice = yield* Effect.tryPromise(() => priceUsd(NATIVE_MINT));
-          return (Number(nativeWei) / 1e18) * ethPrice + Number(stable) / 1e6;
+          // 30s snapshot per the services contract (previously every call
+          // re-read both balances); cleared after our own broadcasts.
+          return yield* Effect.tryPromise(() =>
+            walletBalanceCache.get(walletAddress.toLowerCase(), async () => {
+              const [nativeWei, stable] = await Promise.all([
+                getBalance(NATIVE_MINT, walletAddress),
+                getBalance(STABLECOIN_MINT, walletAddress),
+              ]);
+              const ethPrice = await priceUsd(NATIVE_MINT);
+              return (Number(nativeWei) / 1e18) * ethPrice + Number(stable) / 1e6;
+            }),
+          );
         }),
       getWalletHoldings: () =>
         Effect.gen(function* () {
-          const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>();
-          if (!walletAddress) return holdings;
-          yield* Effect.tryPromise(async () => {
-            const [n, s] = await Promise.all([
-              getBalance(NATIVE_MINT, walletAddress),
-              getBalance(STABLECOIN_MINT, walletAddress),
-            ]);
-            // ponytail: lowercase keys — registry loop below is lowercased; mixed-case
-            // keys duplicated USDC and let the orphan sweep treat stables as orphans.
-            holdings.set(NATIVE_MINT.toLowerCase(), { amountAtomic: n, decimals: 18 });
-            holdings.set(STABLECOIN_MINT.toLowerCase(), { amountAtomic: s, decimals: 6 });
-            // Also include every distinct token this engine trades (the v4 pool
-            // registry currencies + WETH9): a stray LP leg left in the wallet
-            // (swap overshoot, partial collect, failed entry) is otherwise
-            // invisible to the orphan-settlement sweep and the wallet snapshot.
-            // Concretely: the WETH/LEMON entry left 7,376 LEMON in the wallet
-            // after the stop-loss collect; getWalletHoldings reported only
-            // ETH+USDG, so the sweep never sold it and the snapshot showed
-            // $9.65 against a ~$19.7 real balance (2026-08-14). Batched in
-            // parallel, bounded by the registry; only non-zero balances stored.
-            const mints = new Set<string>([WETH9.toLowerCase()]);
-            for (const key of Object.values(V4_POOL_REGISTRY)) {
-              mints.add(key.currency0.toLowerCase());
-              mints.add(key.currency1.toLowerCase());
-            }
-            // BR-6 (holdings): registry balanceOf reads batched into
-            // aggregate3 multicalls (chunks of 25 concurrent) instead of one
-            // RPC request per mint — hundreds of singles → a handful of
-            // requests. Per-chunk timeout preserved: the registry can hold
-            // hundreds of currencies and a single hanging RPC must never
-            // stall the whole cycle (observed 5min+ hang in the settlement
-            // sweep's holdings read). A timed-out chunk is skipped for this
-            // call; balances re-qualify next cycle. Mints already fetched
-            // above (native/stable) are not re-read.
-            const TIMEOUT_MS = 3_000;
-            const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
-              new Promise<T | null>((resolve) => {
-                const timer = setTimeout(() => resolve(null), ms);
-                p.then(
-                  (v) => {
-                    clearTimeout(timer);
-                    resolve(v);
-                  },
-                  () => {
-                    clearTimeout(timer);
-                    resolve(null);
-                  },
-                );
-              });
-            const pending = [...mints].filter((mint) => !holdings.has(mint.toLowerCase()));
-            const CHUNK = 25;
-            const chunks: Array<ReadonlyArray<string>> = [];
-            for (let i = 0; i < pending.length; i += CHUNK) {
-              chunks.push(pending.slice(i, i + CHUNK));
-            }
-            const found: Array<{ mint: string; bal: bigint }> = [];
-            await Promise.all(
-              chunks.map(async (chunk) => {
-                try {
-                  const results = await withTimeout(
-                    aggregate3Read(
-                      chunk.map((mint) => ({
-                        target: getAddress(mint),
-                        allowFailure: true,
-                        callData: encodeFunctionData({
+          if (!walletAddress) {
+            return new Map<string, { amountAtomic: bigint; decimals: number }>();
+          }
+          // 30s snapshot, same TTL/invalidation as the balance cache;
+          // shallow copy per call so consumers can't mutate the cached map.
+          const snapshot = yield* Effect.tryPromise(() =>
+            walletHoldingsCache.get(walletAddress.toLowerCase(), async () => {
+              const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>();
+              const [n, s] = await Promise.all([
+                getBalance(NATIVE_MINT, walletAddress),
+                getBalance(STABLECOIN_MINT, walletAddress),
+              ]);
+              // ponytail: lowercase keys — registry loop below is lowercased; mixed-case
+              // keys duplicated USDC and let the orphan sweep treat stables as orphans.
+              holdings.set(NATIVE_MINT.toLowerCase(), { amountAtomic: n, decimals: 18 });
+              holdings.set(STABLECOIN_MINT.toLowerCase(), { amountAtomic: s, decimals: 6 });
+              // Also include every distinct token this engine trades (the v4 pool
+              // registry currencies + WETH9): a stray LP leg left in the wallet
+              // (swap overshoot, partial collect, failed entry) is otherwise
+              // invisible to the orphan-settlement sweep and the wallet snapshot.
+              // Concretely: the WETH/LEMON entry left 7,376 LEMON in the wallet
+              // after the stop-loss collect; getWalletHoldings reported only
+              // ETH+USDG, so the sweep never sold it and the snapshot showed
+              // $9.65 against a ~$19.7 real balance (2026-08-14). Batched in
+              // parallel, bounded by the registry; only non-zero balances stored.
+              const mints = new Set<string>([WETH9.toLowerCase()]);
+              for (const key of Object.values(V4_POOL_REGISTRY)) {
+                mints.add(key.currency0.toLowerCase());
+                mints.add(key.currency1.toLowerCase());
+              }
+              // BR-6 (holdings): registry balanceOf reads batched into
+              // aggregate3 multicalls (chunks of 25 concurrent) instead of one
+              // RPC request per mint — hundreds of singles → a handful of
+              // requests. Per-chunk timeout preserved: the registry can hold
+              // hundreds of currencies and a single hanging RPC must never
+              // stall the whole cycle (observed 5min+ hang in the settlement
+              // sweep's holdings read). A timed-out chunk is skipped for this
+              // call; balances re-qualify next cycle. Mints already fetched
+              // above (native/stable) are not re-read.
+              const TIMEOUT_MS = 3_000;
+              const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
+                new Promise<T | null>((resolve) => {
+                  const timer = setTimeout(() => resolve(null), ms);
+                  p.then(
+                    (v) => {
+                      clearTimeout(timer);
+                      resolve(v);
+                    },
+                    () => {
+                      clearTimeout(timer);
+                      resolve(null);
+                    },
+                  );
+                });
+              const pending = [...mints].filter((mint) => !holdings.has(mint.toLowerCase()));
+              const CHUNK = 25;
+              const chunks: Array<ReadonlyArray<string>> = [];
+              for (let i = 0; i < pending.length; i += CHUNK) {
+                chunks.push(pending.slice(i, i + CHUNK));
+              }
+              const found: Array<{ mint: string; bal: bigint }> = [];
+              await Promise.all(
+                chunks.map(async (chunk) => {
+                  try {
+                    const results = await withTimeout(
+                      aggregate3Read(
+                        chunk.map((mint) => ({
+                          target: getAddress(mint),
+                          allowFailure: true,
+                          callData: encodeFunctionData({
+                            abi: erc20Abi,
+                            functionName: "balanceOf",
+                            args: [walletAddress],
+                          }),
+                        })),
+                      ),
+                      TIMEOUT_MS,
+                    );
+                    if (results === null) return;
+                    chunk.forEach((mint, i) => {
+                      const result = results[i];
+                      if (result === undefined || !result.success) return;
+                      try {
+                        const bal = decodeFunctionResult({
                           abi: erc20Abi,
                           functionName: "balanceOf",
-                          args: [walletAddress],
-                        }),
-                      })),
-                    ),
-                    TIMEOUT_MS,
-                  );
-                  if (results === null) return;
-                  chunk.forEach((mint, i) => {
-                    const result = results[i];
-                    if (result === undefined || !result.success) return;
-                    try {
-                      const bal = decodeFunctionResult({
-                        abi: erc20Abi,
-                        functionName: "balanceOf",
-                        data: result.returnData,
-                      });
-                      if (bal > 0n) found.push({ mint, bal });
-                    } catch {
-                      // Non-ERC20 target (empty returndata) — skip.
-                    }
-                  });
-                } catch {
-                  // Chunk transport failure — skipped this call.
-                }
-              }),
-            );
-            await Promise.all(
-              found.map(async ({ mint, bal }) => {
-                const decimals =
-                  (await withTimeout(getDecimals(mint).catch(() => 0), TIMEOUT_MS)) ?? 0;
-                holdings.set(mint, { amountAtomic: bal, decimals });
-              }),
-            );
-          });
-          return holdings;
+                          data: result.returnData,
+                        });
+                        if (bal > 0n) found.push({ mint, bal });
+                      } catch {
+                        // Non-ERC20 target (empty returndata) — skip.
+                      }
+                    });
+                  } catch {
+                    // Chunk transport failure — skipped this call.
+                  }
+                }),
+              );
+              await Promise.all(
+                found.map(async ({ mint, bal }) => {
+                  const decimals =
+                    (await withTimeout(
+                      getDecimals(mint).catch(() => 0),
+                      TIMEOUT_MS,
+                    )) ?? 0;
+                  holdings.set(mint, { amountAtomic: bal, decimals });
+                }),
+              );
+              return holdings;
+            }),
+          );
+          return new Map(snapshot);
         }),
       getNativeBalance: () =>
         Effect.tryPromise(async () => {
