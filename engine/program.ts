@@ -50,6 +50,7 @@ import {
 import { positionGoneEvent, transitionCandidate } from "./candidate-policy.js";
 import { getBeamUserConfigDir } from "./paths.js";
 import { isCloudEnabled } from "./cloud-switch.js";
+import { KeyedCache } from "./keyed-cache.js";
 
 import { checkForAutoUpdate } from "./update-check.js";
 import { existsSync, readFileSync } from "fs";
@@ -4274,10 +4275,7 @@ export const program = Effect.gen(function* () {
         // primary now fails over instead of silently degrading every
         // safety verdict to fail-open warn.
         createPublicClient({
-          transport: buildRpcTransport(
-            rpcUrlsFromConfig(config),
-            config.rpcRetryCount ?? 4,
-          ),
+          transport: buildRpcTransport(rpcUrlsFromConfig(config), config.rpcRetryCount ?? 4),
         }),
         {
           enabled: true,
@@ -4288,7 +4286,16 @@ export const program = Effect.gen(function* () {
     }
     return tokenRiskProber;
   };
-  const tokenRiskCache = new Map<string, TokenRiskVerdict>();
+  // 30m verdict TTL; probe failures are never cached (KeyedCache evicts
+  // rejections) — previously a transient failure's "warn" verdict poisoned
+  // the cache until the next harvest refresh cleared it.
+  const tokenRiskCache = new KeyedCache<
+    string,
+    { readonly verdict: TokenRiskVerdict; readonly reason: string | undefined }
+  >({
+    ttlMs: 30 * 60_000,
+    maxEntries: 512,
+  });
 
   // ─── Market-stress monitor (logging-only) ─────────────────────────────────
   // ORCA-inspired correlation-spectrum stress signal: mean pairwise hourly-
@@ -6348,13 +6355,13 @@ export const program = Effect.gen(function* () {
           positionValuesThisCycle = yield* adapter
             .getAllPositionValuesUsd(walletAddress, quoteByPool.size > 0 ? quoteByPool : undefined)
             .pipe(
-            Effect.catch((err) => {
-              console.warn("Batched position marks unavailable; using per-position fallback", {
-                err: String(err),
-              });
-              return Effect.succeed(null);
-            }),
-          );
+              Effect.catch((err) => {
+                console.warn("Batched position marks unavailable; using per-position fallback", {
+                  err: String(err),
+                });
+                return Effect.succeed(null);
+              }),
+            );
         }
       }
     });
@@ -7218,9 +7225,7 @@ export const program = Effect.gen(function* () {
           // GeckoTerminal's 30/min budget. Same `=== true` opt-in guard as
           // DefiLlama so fixtures omitting the field never touch network.
           const dexScreenerStats =
-            krystalStats === null &&
-            defiLlamaStats === null &&
-            config.dexscreenerEnabled === true
+            krystalStats === null && defiLlamaStats === null && config.dexscreenerEnabled === true
               ? yield* Effect.promise(() =>
                   getDexScreenerPoolStats(poolAddress, 0.0025 + rawPool.binStep / 10_000),
                 ).pipe(Effect.orElseSucceed(() => null))
@@ -7481,11 +7486,7 @@ export const program = Effect.gen(function* () {
       ): Effect.Effect<ReadonlyArray<AgentDecision> | null, Error> =>
         Effect.gen(function* () {
           const blacklistRejection = yield* blacklist
-            .checkPool(
-              poolAddress,
-              pool.tokenX,
-              pool.tokenY,
-            )
+            .checkPool(poolAddress, pool.tokenX, pool.tokenY)
             .pipe(
               // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
               Effect.as(null as string | null),
@@ -7533,27 +7534,29 @@ export const program = Effect.gen(function* () {
             if (mint === NATIVE_MINT || isTrustedMint(mint, config.stablecoinMints)) continue;
             const prober = getTokenRiskProber();
             if (prober === null) continue; // no RPC configured — advisory skip
-            let verdict = tokenRiskCache.get(mint);
-            if (verdict === undefined) {
-              // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-              const report = yield* Effect.tryPromise(() => prober.assess(mint as Address)).pipe(
-                Effect.catch((err) =>
-                  Effect.succeed({
-                    // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
-                    verdict: "warn" as TokenRiskVerdict,
-                    reason: `probe failed (${String(err).slice(0, 120)})`,
-                  }),
-                ),
-              );
-              verdict = report.verdict;
-              tokenRiskCache.set(mint, verdict);
+            const wasCached = tokenRiskCache.peek(mint) !== undefined;
+            const outcome = yield* Effect.tryPromise(() =>
+              tokenRiskCache.get(mint, async () => {
+                // SAFETY: this assertion is applied to a value whose producer and invariant are controlled by this code path.
+                const report = await prober.assess(mint as Address);
+                return { verdict: report.verdict, reason: undefined as string | undefined };
+              }),
+            ).pipe(
+              Effect.catch((err) =>
+                Effect.succeed({
+                  verdict: "warn" as TokenRiskVerdict,
+                  reason: `probe failed (${String(err).slice(0, 120)})`,
+                }),
+              ),
+            );
+            if (!wasCached) {
               logger.info("EVM token-risk assessed", {
                 mint: mint.slice(0, 10),
-                verdict,
-                reason: "reason" in report ? report.reason : undefined,
+                verdict: outcome.verdict,
+                reason: outcome.reason,
               });
             }
-            if (verdict === "reject") {
+            if (outcome.verdict === "reject") {
               return yield* rejectForSafety(
                 `EVM token-risk rejection: ${mint} (honeypot/tax/owner/upgradable probe)`,
               );
@@ -9528,16 +9531,16 @@ export const program = Effect.gen(function* () {
                                 // but allocation has no headroom (typically MAX_OPEN_POSITIONS
                                 // reached — a slot can free mid-cycle when a LATER pool exits).
                                 if (config.idleRedeployEnabled) {
-                                    idleRedeployCandidates.push({
-                                      poolAddress,
-                                      pool,
-                                      metrics,
-                                      entryScore,
-                                      feeIlRatio,
-                                      normalEntrySizeUsd: proposedSizeUsd,
-                                      volatilityStddev,
-                                      netDriftBins,
-                                    });
+                                  idleRedeployCandidates.push({
+                                    poolAddress,
+                                    pool,
+                                    metrics,
+                                    entryScore,
+                                    feeIlRatio,
+                                    normalEntrySizeUsd: proposedSizeUsd,
+                                    volatilityStddev,
+                                    netDriftBins,
+                                  });
                                 }
                               });
                             yield* captureAllocBlockedCandidate();

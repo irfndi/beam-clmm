@@ -66,16 +66,16 @@ describe("KeyedCache", () => {
   });
 
   it("peek returns only fresh settled values", async () => {
-    const cache = new KeyedCache<string, number>({ ttlMs: 25, maxEntries: 10 });
+    const cache = new KeyedCache<string, number>({ ttlMs: 150, maxEntries: 10 });
     expect(cache.peek("missing")).toBeUndefined();
     void cache.get("k", async () => {
       await sleep(15);
       return 9;
     });
     expect(cache.peek("k")).toBeUndefined(); // in-flight
-    await sleep(20);
+    await sleep(40);
     expect(cache.peek("k")).toBe(9);
-    await sleep(15);
+    await sleep(150);
     expect(cache.peek("k")).toBeUndefined(); // expired
   });
 
