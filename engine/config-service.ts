@@ -24,6 +24,7 @@ import {
   DEFAULT_RPC,
   ACTIVE_CHAIN_KEY,
 } from "./chain-registry.js";
+import { dedupeRpcUrls } from "./rpc-transport.js";
 
 const logger = createLogger("ConfigService");
 
@@ -68,6 +69,12 @@ export interface AppConfig {
    * Env `RPC_FALLBACK_URLS` (or legacy single `RPC_FALLBACK_URL`).
    */
   readonly rpcFallbackUrls: readonly string[];
+  /** Ordered RPC endpoint pool (primary first), resolved from plural vars
+   *  `BEAM_<CHAIN>_RPC_URLS` / `RPC_URLS` merged with the singular primary
+   *  and fallbacks, deduped. Optional for fixture compat: consumers fall
+   *  back to `[rpcUrl, ...rpcFallbackUrls]` when absent. Keyed URLs in
+   *  this list are secrets — env-file only, never committed/logged. */
+  readonly rpcUrls?: readonly string[];
   /** RPC transport retries on transient failures (rate limits/5xx/timeouts).
    *  Public RPCs (Base mainnet.base.org, etc.) throttle heavy pool scans with
    *  429s — more retries keeps paper/live scanning healthy on shared endpoints.
@@ -777,6 +784,44 @@ function resolveFeeDensityBounds(
   };
 }
 
+/** RPC pool resolution (chain-aware): plural vars
+ *  (`BEAM_<CHAIN>_RPC_URLS` > `RPC_URLS`) merged ahead of the singular
+ *  primary (`BEAM_<CHAIN>_RPC_URL` > `RPC_URL` > legacy `ROBINHOOD_RPC_URL`
+ *  > chain default), then `RPC_FALLBACK_URLS`/`RPC_FALLBACK_URL`; deduped
+ *  preserving order. `rpcUrl`/`rpcFallbackUrls` are re-derived from the
+ *  merged pool so every consumer sees one ordering. */
+function resolveRpcPool(isTest: boolean) {
+  return Effect.gen(function* () {
+    const rpcUrlOr = (name: string) => Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    const chainRpcVar = `BEAM_${ACTIVE_CHAIN_KEY.toUpperCase()}_RPC_URL`;
+    const primary = yield* Effect.gen(function* () {
+      const chainVar = yield* rpcUrlOr(chainRpcVar);
+      if (chainVar) return chainVar;
+      const generic = yield* rpcUrlOr("RPC_URL");
+      if (generic) return generic;
+      const legacy = yield* rpcUrlOr("ROBINHOOD_RPC_URL");
+      if (legacy) return legacy;
+      return isTest ? "https://example.com" : DEFAULT_RPC;
+    });
+    const fallbacks = yield* Effect.gen(function* () {
+      const multi = yield* Config.String("RPC_FALLBACK_URLS").pipe(Effect.orElseSucceed(() => ""));
+      if (multi.trim()) return dedupeRpcUrls(multi.split(","));
+      const single = yield* Config.String("RPC_FALLBACK_URL").pipe(Effect.orElseSucceed(() => ""));
+      return single.trim() ? [single.trim()] : [];
+    });
+    const chainRpcUrls = dedupeRpcUrls(
+      (yield* rpcUrlOr(`BEAM_${ACTIVE_CHAIN_KEY.toUpperCase()}_RPC_URLS`)).split(","),
+    );
+    const genericRpcUrls = dedupeRpcUrls((yield* rpcUrlOr("RPC_URLS")).split(","));
+    const rpcUrls = dedupeRpcUrls([...chainRpcUrls, ...genericRpcUrls, primary, ...fallbacks]);
+    return {
+      rpcUrl: rpcUrls[0] ?? primary,
+      rpcFallbackUrls: rpcUrls.slice(1),
+      rpcUrls,
+    };
+  });
+}
+
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -840,32 +885,7 @@ const loadConfig = Effect.gen(function* () {
   const walletPrivateKey = yield* Config.String("WALLET_PRIVATE_KEY").pipe(
     Effect.orElseSucceed(() => loadKeystoreSecretKeyHex() ?? ""),
   );
-  // RPC resolution (chain-aware): the ACTIVE chain's own var wins first
-  // (e.g. BEAM_BASE_RPC_URL / legacy BEAM_ROBINHOOD_RPC_URL), then the generic
-  // RPC_URL, then the legacy ROBINHOOD_RPC_URL (for existing setups), then the
-  // ACTIVE chain's default RPC from chain-registry.
-  const rpcUrlOr = (name: string) => Config.String(name).pipe(Effect.orElseSucceed(() => ""));
-  const chainRpcVar = `BEAM_${ACTIVE_CHAIN_KEY.toUpperCase()}_RPC_URL`;
-  const rpcUrl = yield* Effect.gen(function* () {
-    const chainVar = yield* rpcUrlOr(chainRpcVar);
-    if (chainVar) return chainVar;
-    const primary = yield* rpcUrlOr("RPC_URL");
-    if (primary) return primary;
-    const legacy = yield* rpcUrlOr("ROBINHOOD_RPC_URL");
-    if (legacy) return legacy;
-    return isTest ? "https://example.com" : DEFAULT_RPC;
-  });
-  const rpcFallbackUrls = yield* Effect.gen(function* () {
-    const multi = yield* Config.String("RPC_FALLBACK_URLS").pipe(Effect.orElseSucceed(() => ""));
-    if (multi.trim()) {
-      return multi
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-    }
-    const single = yield* Config.String("RPC_FALLBACK_URL").pipe(Effect.orElseSucceed(() => ""));
-    return single.trim() ? [single.trim()] : [];
-  });
+  const { rpcUrl, rpcFallbackUrls, rpcUrls } = yield* resolveRpcPool(isTest);
   const rpcRetryCount = yield* validatedNumber("RPC_RETRY_COUNT", 0, 4);
   const paperTrading = yield* Config.Boolean("PAPER_TRADING").pipe(
     Effect.orElseSucceed(() => true),
@@ -1746,6 +1766,7 @@ const loadConfig = Effect.gen(function* () {
     walletPrivateKey,
     rpcUrl,
     rpcFallbackUrls,
+    rpcUrls,
     rpcRetryCount,
     paperTrading,
     autonomousTokenMode,

@@ -43,6 +43,46 @@ describe("ConfigService upper-bound clamping", () => {
   });
 });
 
+describe("ConfigService RPC pool resolution", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("plural BEAM_BASE_RPC_URLS leads the pool; singular and fallbacks dedupe behind it", async () => {
+    vi.stubEnv("BEAM_BASE_RPC_URLS", "https://key1.example, https://key2.example");
+    vi.stubEnv("BEAM_BASE_RPC_URL", "https://primary.example");
+    vi.stubEnv("RPC_FALLBACK_URLS", "https://key2.example,https://fb.example");
+    const cfg = await loadConfig();
+    expect(cfg.rpcUrls).toEqual([
+      "https://key1.example",
+      "https://key2.example",
+      "https://primary.example",
+      "https://fb.example",
+    ]);
+    expect(cfg.rpcUrl).toBe("https://key1.example");
+    expect(cfg.rpcFallbackUrls).toEqual([
+      "https://key2.example",
+      "https://primary.example",
+      "https://fb.example",
+    ]);
+  });
+
+  it("generic RPC_URLS applies when the chain plural is unset", async () => {
+    vi.stubEnv("RPC_URLS", "https://g1.example,https://g2.example");
+    const cfg = await loadConfig();
+    expect(cfg.rpcUrls?.[0]).toBe("https://g1.example");
+    expect(cfg.rpcUrl).toBe("https://g1.example");
+  });
+
+  it("without plural vars the pool is [singular primary, ...fallbacks] deduped", async () => {
+    vi.stubEnv("BEAM_BASE_RPC_URL", "https://primary.example");
+    vi.stubEnv("RPC_FALLBACK_URLS", "https://primary.example,https://fb.example");
+    const cfg = await loadConfig();
+    expect(cfg.rpcUrls).toEqual(["https://primary.example", "https://fb.example"]);
+    expect(cfg.rpcFallbackUrls).toEqual(["https://fb.example"]);
+  });
+});
+
 describe("ConfigService ENTRY_STRATEGY_TYPE", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
