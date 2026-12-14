@@ -148,6 +148,89 @@ describe("Program integration", () => {
     ]);
   });
 
+  it("crash recovery probes the chain before failing a signed planned operation (#19)", async () => {
+    const START = 1_000_000;
+    const op = (id: string, createdAt: number, txSignature: string | null) => ({
+      id,
+      walletAddress: "wallet",
+      agentInstanceId: "primary",
+      candidateId: null,
+      positionId: null,
+      poolAddress: "pool",
+      tokenMint: "token",
+      operationType: "exit" as const,
+      status: "planned" as const,
+      amountAtomic: null,
+      txSignature,
+      error: null,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    async function runRecovery(
+      ops: ReturnType<typeof op>[],
+      probe: "mined" | "failed" | "not_found" | "unknown",
+    ) {
+      const saved: Array<{ id: string; status: string; error: string | null }> = [];
+      const recovered = await Effect.runPromise(
+        recoverStaleExecutionOperations(
+          {
+            listExecutionOperations: () => Effect.succeed(ops),
+            saveExecutionOperation: (operation) =>
+              Effect.sync(() => {
+                saved.push({
+                  id: operation.id,
+                  status: operation.status,
+                  error: operation.error,
+                });
+              }),
+          },
+          { walletAddress: "wallet", agentInstanceId: "primary" },
+          START,
+          () => Effect.succeed(probe),
+        ),
+      );
+      return { recovered, saved };
+    }
+
+    // Mined despite the crash → confirmed, not failed.
+    expect(await runRecovery([op("mined", 0, "0xabc")], "mined")).toEqual({
+      recovered: 1,
+      saved: [{ id: "mined", status: "confirmed", error: null }],
+    });
+    // Reverted on-chain → failed with the probe reason.
+    expect(await runRecovery([op("reverted", 0, "0xabc")], "failed")).toEqual({
+      recovered: 1,
+      saved: [
+        {
+          id: "reverted",
+          status: "failed",
+          error: "transaction reverted on-chain (crash-recovery probe)",
+        },
+      ],
+    });
+    // Not found within the grace window → left planned for a later startup.
+    expect(await runRecovery([op("young", START - 1_000, "0xabc")], "not_found")).toEqual({
+      recovered: 0,
+      saved: [],
+    });
+    // Not found past the grace window → failed.
+    expect(await runRecovery([op("old", 0, "0xabc")], "not_found")).toEqual({
+      recovered: 1,
+      saved: [
+        {
+          id: "old",
+          status: "failed",
+          error: "transaction not found past crash-recovery grace window",
+        },
+      ],
+    });
+    // RPC unreachable (unknown) → left planned, never guessed failed.
+    expect(await runRecovery([op("unknown", 0, "0xabc")], "unknown")).toEqual({
+      recovered: 0,
+      saved: [],
+    });
+  });
+
   it("coalesces snapshots into five-minute buckets", () => {
     const bucket = snapshotBucketTimestamp(1_700_000_299_999);
     expect(snapshotBucketTimestamp(bucket + 1)).toBe(bucket);

@@ -31,7 +31,12 @@ import {
 } from "@uniswap/v3-sdk";
 import { Pool as V4Pool, Position as V4Position, V4PositionManager } from "@uniswap/v4-sdk";
 import { ConfigService } from "./config-service.js";
-import { AdapterService, type AdapterApi, type DiscoveredPool } from "./services.js";
+import {
+  AdapterService,
+  type AdapterApi,
+  type DiscoveredPool,
+  type TxReceiptProbe,
+} from "./services.js";
 import type { EntryDepositMode } from "./types.js";
 import type { BinArray, BinData, PoolState, Position } from "./types.js";
 import {
@@ -5796,6 +5801,24 @@ export const AdapterLive = Layer.effect(
           },
           catch: (e) => new Error(`getSwapStatus: ${underlyingErrorMessage(e)}`),
         }),
+      getTransactionReceipt: (txSignature) =>
+        Effect.tryPromise(async (): Promise<TxReceiptProbe> => {
+          try {
+            const receipt = await publicClient.getTransactionReceipt({
+              hash: transactionHash(txSignature),
+            });
+            return receipt.status === "success" ? "mined" : "failed";
+          } catch (e) {
+            // Genuine absence (viem's not-found error) vs RPC trouble: only the
+            // former may terminalize a crash-recovered operation (#19).
+            const name = e instanceof Error ? e.name : "";
+            const message = e instanceof Error ? e.message : String(e);
+            if (name === "TransactionReceiptNotFoundError" || message.includes("couldn't find")) {
+              return "not_found";
+            }
+            return "unknown";
+          }
+        }).pipe(Effect.orElseSucceed((): TxReceiptProbe => "unknown")),
       getConfirmedSwapOutput: (signature) =>
         Effect.tryPromise({
           try: async () => {

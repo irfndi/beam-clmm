@@ -123,6 +123,9 @@ export interface TokenPriceEvidence {
   readonly fallbackUsed: false;
 }
 
+/** Receipt classification for crash-recovery probing (see AdapterApi.getTransactionReceipt). */
+export type TxReceiptProbe = "mined" | "failed" | "not_found" | "unknown";
+
 export interface AdapterApi {
   readonly hasWallet: () => boolean;
   readonly getWalletAddress: () => string | null;
@@ -234,6 +237,12 @@ export interface AdapterApi {
     poolAddress: string,
     positionPubKey: string,
   ) => Effect.Effect<number | null, never>;
+  /** Crash-recovery receipt probe (#19): classify a broadcast transaction by
+   *  its receipt — mined (success), failed (reverted), not_found (no receipt
+   *  yet), unknown (RPC unreachable). Never fails. Optional so test mocks
+   *  compile unchanged; absent = recovery marks stale planned rows failed
+   *  without a chain probe (legacy behavior). */
+  readonly getTransactionReceipt?: (txSignature: string) => Effect.Effect<TxReceiptProbe, never>;
   /** Batch principal marks for all live positions with deduplicated reads.
    *  Optional `quotes` (keyed by lowercase pool address) supplies prefetched
    *  slot0/token/decimals so mapped pools skip their quote-state RPC reads
