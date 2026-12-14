@@ -1192,10 +1192,12 @@ describe("issue #166 settlement recovery", () => {
     });
   });
 
-  it("never terminalizes a rate-limited settlement past expiry — it stays retryable", async () => {
+  it("terminalizes a rate-limited settlement once the max-pending window passes (#18)", async () => {
     // Given a pending job whose max-pending window already passed, and a
     // SAFETY: The fixture/assertion is intentionally narrowed here; the surrounding test establishes the exact shape or invariant consumed by this assertion.
-    // Jupiter rate limit on every quote.
+    // Jupiter rate limit on every quote. Supersedes the #166 unbounded-transient
+    // rule: transient retries are now bounded by expiresAt like every other
+    // path, so settlement_overdue can resolve (see docs §5.1/§8.7).
     const job = settlementJob({ expiresAt: 9_000 });
     const savedJobs: SettlementJobRecord[] = [];
     // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- test-only hard cast of a partial stub/generic expression to a full interface/Effect type; single `as` is impossible without fabricating the full type; SAFETY: The assertion is limited to the controlled fixture shape exercised by this test.
@@ -1216,12 +1218,12 @@ describe("issue #166 settlement recovery", () => {
     // When
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
 
-    // Then the job resumes with backoff instead of going terminal — a 429
-    // clears, so the token still gets sold on a later attempt.
+    // Then the job terminalizes at expiry with the rate-limit error preserved;
+    // the orphan sweep can revive it with a fresh window if the token remains.
     expect(processed).toMatchObject({
-      status: "retryable",
+      status: "terminal",
       attempts: 1,
-      nextRetryAt: 11_000,
+      nextRetryAt: null,
       error: "Jupiter quote failed: 429",
       // SAFETY: The surrounding test establishes the exact shape of this controlled fixture before this assertion.
     });
@@ -1505,8 +1507,8 @@ describe("issue #166 settlement recovery", () => {
     // forever and — being non-terminal — keep settlement_overdue latched.
     // The quote mock fails with a TRANSIENT 429 and expiresAt is far in the
     // future on purpose: if the dust path regresses, the job stays retryable
-    // (per issue #175 a rate-limited settlement never terminalizes, even past
-    // expiry) and is older than settlementMaxPendingMs — so the latch
+    // (inside its max-pending window — §8.7 bounds transient retries at
+    // expiresAt) and is older than settlementMaxPendingMs — so the latch
     // assertions below would FAIL on the regression instead of passing
     // vacuously via a terminalized job.
     const job = settlementJob({

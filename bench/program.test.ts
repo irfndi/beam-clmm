@@ -22,6 +22,7 @@ import {
   snapshotBucketTimestamp,
   paperSwapProbeInput,
   applyFastTickPosition,
+  operationRecord,
 } from "../engine/program.js";
 import { makePosition } from "./helpers.js";
 import type { ProposalBackoff } from "../engine/proposal-backoff.js";
@@ -1389,6 +1390,38 @@ describe("rebalance benefit estimates", () => {
     });
     expect(wide.estimatedFeesUsd).toBeCloseTo(100); // ratio capped at 1.0
     expect(capped.estimatedFeesUsd).toBeCloseTo(50); // 50/100 = 0.5
+  });
+});
+
+describe("operationRecord txSignature normalization (#19)", () => {
+  const base = {
+    context: {
+      mode: "live" as const,
+      walletAddress: "0xwallet",
+      agentInstanceId: "primary",
+      settlementMaxPendingMs: 3_600_000,
+      settlementDustUsd: 0.1,
+    },
+    id: "op-1",
+    candidateId: null,
+    positionId: "pos-1",
+    poolAddress: "0xpool",
+    tokenMint: "0xtoken",
+    operationType: "exit" as const,
+    status: "confirmed" as const,
+    amountAtomic: "100",
+    error: null,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+
+  it("stores NULL instead of the empty-string no-hash sentinel", () => {
+    expect(operationRecord({ ...base, txSignature: "" }).txSignature).toBeNull();
+    expect(operationRecord({ ...base, txSignature: null }).txSignature).toBeNull();
+  });
+
+  it("preserves a real hash", () => {
+    expect(operationRecord({ ...base, txSignature: "0xabc" }).txSignature).toBe("0xabc");
   });
 });
 

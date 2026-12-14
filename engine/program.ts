@@ -1771,7 +1771,7 @@ interface AutonomousExecutionContext {
   readonly settlementDustUsd: number;
 }
 
-function operationRecord(input: {
+export function operationRecord(input: {
   readonly context: AutonomousExecutionContext;
   readonly id: string;
   readonly candidateId: string | null;
@@ -1797,7 +1797,11 @@ function operationRecord(input: {
     operationType: input.operationType,
     status: input.status,
     amountAtomic: input.amountAtomic,
-    txSignature: input.txSignature,
+    // "" is the adapters' "no transaction happened" sentinel (no-op collect,
+    // mined-but-unprobed exit); the ledger stores NULL for unknown hashes so
+    // a confirmed row never carries a fake signature (#19).
+    txSignature:
+      input.txSignature !== null && input.txSignature.trim() !== "" ? input.txSignature : null,
     error: input.error,
     createdAt: input.createdAt,
     updatedAt: input.updatedAt,
@@ -1882,6 +1886,10 @@ function updateExecutionOperation(
     .saveExecutionOperation({
       ...operation,
       ...update,
+      // Same normalization as operationRecord: "" means "no hash", never a
+      // confirmed row's fake signature (#19).
+      txSignature:
+        update.txSignature !== null && update.txSignature.trim() !== "" ? update.txSignature : null,
       updatedAt: Date.now(),
     })
     .pipe(Effect.ignore);
@@ -2483,7 +2491,9 @@ function syncExitOperationState(
       yield* updateExecutionOperation(db, exitOperation, {
         status: "confirmed",
         error: null,
-        txSignature: exitResultData?.txSignature ?? "",
+        // Null (not "") when the exit landed without a hash we captured
+        // (mined-but-unprobed probe path): confirmed, hash unknown (#19).
+        txSignature: exitResultData?.txSignature ?? null,
       });
     } else {
       yield* updateExecutionOperation(db, exitOperation, {
