@@ -216,7 +216,7 @@ export class AcpTransport implements AgentRuntimeTransport {
       const latencyMs = Date.now() - startedAt;
       this.emit({ type: "response_received", transport: this.name, latencyMs });
 
-      return { override: null, raw: text, latencyMs };
+      return { raw: text, latencyMs };
     });
   }
 

@@ -594,7 +594,7 @@ describe("connectReviewTransport", () => {
     isAvailable: () => Effect.succeed(true),
     connect,
     disconnect: () => Effect.void,
-    sendPrompt: () => Effect.succeed({ override: null, raw: "", latencyMs: 0 }),
+    sendPrompt: () => Effect.succeed({ raw: "", latencyMs: 0 }),
     onEvent: () => {},
   });
 
