@@ -43,6 +43,7 @@ import {
 import { createLogger } from "./logger.js";
 import { DiscoverPoolsError, underlyingErrorMessage } from "./errors.js";
 import { buildRpcTransport, rpcUrlsFromConfig } from "./rpc-transport.js";
+import { KeyedCache } from "./keyed-cache.js";
 
 const logger = createLogger("EVMAdapter");
 
@@ -516,16 +517,21 @@ function settledPositiveNumber(result: PromiseSettledResult<number>): number | u
     : undefined;
 }
 
-const decimalsCache = new Map<string, number>();
+/** Decimals are immutable per mint: process-life cache, bounded + inflight-deduped. */
+const decimalsCache = new KeyedCache<string, number>({
+  ttlMs: Number.POSITIVE_INFINITY,
+  maxEntries: 4096,
+});
 
 /** USD price TTL cache — see priceUsd. 5 minutes: fresh enough for risk
  *  gates and marks, and it collapses the per-cycle re-pricing of the same
- *  pool legs that was driving the public RPC into HTTP 429s. */
+ *  pool legs that was driving the public RPC into HTTP 429s. Bounded at
+ *  1024 entries (meme churn) with inflight dedup via KeyedCache. */
 const PRICE_CACHE_TTL_MS = 5 * 60_000;
-const priceCache = new Map<string, { price: number; at: number }>();
-/** Upper bound on cached USD marks: meme-token churn would otherwise grow the
- *  map forever (entries are overwritten on re-read but never deleted). */
-const PRICE_CACHE_MAX_ENTRIES = 1024;
+const priceCache = new KeyedCache<string, number>({
+  ttlMs: PRICE_CACHE_TTL_MS,
+  maxEntries: 1024,
+});
 
 /** Cycle-scoped wallet position enumeration — see positionsEnumeration.
  *  Reconcile, the equity mark, and per-pool getPositions all enumerate the
@@ -1533,22 +1539,19 @@ export const AdapterLive = Layer.effect(
     async function getDecimals(mint: string): Promise<number> {
       if (isNative(mint)) return 18;
       const mintKey = mint.toLowerCase();
-      const cached = decimalsCache.get(mintKey);
-      if (cached !== undefined) return cached;
-      let decimals: number;
-      try {
-        decimals = Number(await erc20(getAddress(mint)).read.decimals());
-      } catch {
-        // Fail closed on a malformed/non-standard ERC-20: guessing 18 here
-        // silently mis-prices a 6-decimal token by 12 orders of magnitude.
-        // The settlement stablecoin (USDG) and native ETH are the only tokens
-        // the engine needs to price without a live decimals() call.
-        if (mintKey === STABLECOIN_MINT.toLowerCase()) decimals = 6;
-        else
+      return decimalsCache.get(mintKey, async () => {
+        try {
+          return Number(await erc20(getAddress(mint)).read.decimals());
+        } catch {
+          // Fail closed on a malformed/non-standard ERC-20: guessing 18 here
+          // silently mis-prices a 6-decimal token by 12 orders of magnitude.
+          // The settlement stablecoin (USDG) and native ETH are the only tokens
+          // the engine needs to price without a live decimals() call.
+          // (Failures are not cached by KeyedCache — the throw propagates.)
+          if (mintKey === STABLECOIN_MINT.toLowerCase()) return 6;
           throw new Error(`decimals() read failed for ${mint}; cannot determine token precision`);
-      }
-      decimalsCache.set(mintKey, decimals);
-      return decimals;
+        }
+      });
     }
 
     async function getBalance(mint: string, owner: Address): Promise<bigint> {
@@ -3048,34 +3051,13 @@ export const AdapterLive = Layer.effect(
       // RPC already rate-limits us (670+ HTTP 429s logged) — a 5-minute TTL
       // keeps USD marks fresh enough for gates/marks while cutting repeat
       // lookups to zero.
-      const cached = priceCache.get(mintKey);
-      if (cached !== undefined && Date.now() - cached.at < PRICE_CACHE_TTL_MS) {
-        return cached.price;
-      }
-      // Native ETH is WETH-paired in v3 pools.
-      const price = await priceUsdViaV3Pool(isNative(mint) ? WETH9 : getAddress(mint));
-      if (priceCache.size >= PRICE_CACHE_MAX_ENTRIES) {
-        // Bounded memory under meme churn: drop expired entries; when nothing
-        // has expired, drop the oldest quarter.
-        const now = Date.now();
-        const entries = [...priceCache.entries()].sort((a, b) => a[1].at - b[1].at);
-        let removed = 0;
-        for (const [key, entry] of entries) {
-          if (removed >= PRICE_CACHE_MAX_ENTRIES / 4) break;
-          if (now - entry.at >= PRICE_CACHE_TTL_MS) {
-            priceCache.delete(key);
-            removed++;
-          }
-        }
-        while (priceCache.size >= PRICE_CACHE_MAX_ENTRIES) {
-          const oldest = entries[removed];
-          if (oldest === undefined) break;
-          priceCache.delete(oldest[0]);
-          removed++;
-        }
-      }
-      priceCache.set(mintKey, { price, at: Date.now() });
-      return price;
+      // Native ETH is WETH-paired in v3 pools. KeyedCache dedups concurrent
+      // same-mint lookups (previously each duplicated the multicall trips)
+      // and never caches failures; a successful 0 (unpriceable) is cached
+      // for the TTL exactly as before.
+      return priceCache.get(mintKey, () =>
+        priceUsdViaV3Pool(isNative(mint) ? WETH9 : getAddress(mint)),
+      );
     }
 
     /** Price of `mint` in USDG via the most liquid v3 pool, liquidity-aware.
