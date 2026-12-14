@@ -165,7 +165,19 @@ export interface AdapterApi {
    */
   readonly getPoolStatesWithBins?: (
     poolAddresses: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyMap<string, { state: PoolState; bins: BinArray | null }>, never>;
+  ) => Effect.Effect<
+    ReadonlyMap<
+      string,
+      {
+        state: PoolState;
+        bins: BinArray | null;
+        /** Raw slot0 sqrtPriceX96 from the same batched read — lets the
+         *  wallet mark pass reuse it instead of re-reading quote state. */
+        sqrtPriceX96?: bigint | undefined;
+      }
+    >,
+    never
+  >;
   /**
    * Bin arrays for MANY pools in one pass (screener enrichment). Shares the
    * same batched core-state + lens multicalls as getPoolStatesWithBins;
@@ -224,9 +236,22 @@ export interface AdapterApi {
     poolAddress: string,
     positionPubKey: string,
   ) => Effect.Effect<number | null, never>;
-  /** Batch principal marks for all live positions with deduplicated reads. */
+  /** Batch principal marks for all live positions with deduplicated reads.
+   *  Optional `quotes` (keyed by lowercase pool address) supplies prefetched
+   *  slot0/token/decimals so mapped pools skip their quote-state RPC reads
+   *  entirely (BR-9 PR-A); unmapped pools read as before. */
   readonly getAllPositionValuesUsd?: (
     walletAddress: string,
+    quotes?: ReadonlyMap<
+      string,
+      {
+        readonly sqrtPriceX96: bigint;
+        readonly token0: string;
+        readonly token1: string;
+        readonly token0Decimals: number;
+        readonly token1Decimals: number;
+      }
+    >,
   ) => Effect.Effect<ReadonlyMap<string, number | null>, Error>;
   /**
    * Estimate the benefit of rebalancing `positionPubKey` into a new range.

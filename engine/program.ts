@@ -197,7 +197,11 @@ import { randomUUID } from "crypto";
 import { AgentLive, AgentNoOp } from "./agent-service.js";
 import { createLogger } from "./logger.js";
 import { createFeeExecution, type FeeExecutionAdapter } from "./fee-execution.js";
-import { createScanCycle, type IdleRedeployCandidate } from "./scan-cycle.js";
+import {
+  createScanCycle,
+  type IdleRedeployCandidate,
+  type PrefetchedPoolEntry,
+} from "./scan-cycle.js";
 import {
   buildOperatorStatus,
   portfolioStatusFromPositions,
@@ -6258,7 +6262,9 @@ export const program = Effect.gen(function* () {
       }
     });
 
-  const refreshCycleWallet = (): Effect.Effect<void, never, never> =>
+  const refreshCycleWallet = (
+    getPrefetched: (poolAddress: string) => PrefetchedPoolEntry | undefined,
+  ): Effect.Effect<void, never, never> =>
     Effect.gen(function* () {
       // F6: tick paper-trading day counter once per cycle.
       if (config.paperTrading) {
@@ -6309,7 +6315,39 @@ export const program = Effect.gen(function* () {
       ) {
         const walletAddress = adapter.getWalletAddress();
         if (walletAddress !== null) {
-          positionValuesThisCycle = yield* adapter.getAllPositionValuesUsd(walletAddress).pipe(
+          // BR-9 PR-A: reuse this cycle's prefetched slot0 for held pools'
+          // marks instead of re-reading quote state per pool.
+          const quoteByPool = new Map<
+            string,
+            {
+              sqrtPriceX96: bigint;
+              token0: string;
+              token1: string;
+              token0Decimals: number;
+              token1Decimals: number;
+            }
+          >();
+          for (const pos of trackedPositions.values()) {
+            const key = pos.poolAddress.toLowerCase();
+            if (quoteByPool.has(key)) continue;
+            const entry = getPrefetched(pos.poolAddress);
+            if (
+              entry?.sqrtPriceX96 !== undefined &&
+              entry.state.tokenXDecimals !== undefined &&
+              entry.state.tokenYDecimals !== undefined
+            ) {
+              quoteByPool.set(key, {
+                sqrtPriceX96: entry.sqrtPriceX96,
+                token0: entry.state.tokenX,
+                token1: entry.state.tokenY,
+                token0Decimals: entry.state.tokenXDecimals,
+                token1Decimals: entry.state.tokenYDecimals,
+              });
+            }
+          }
+          positionValuesThisCycle = yield* adapter
+            .getAllPositionValuesUsd(walletAddress, quoteByPool.size > 0 ? quoteByPool : undefined)
+            .pipe(
             Effect.catch((err) => {
               console.warn("Batched position marks unavailable; using per-position fallback", {
                 err: String(err),

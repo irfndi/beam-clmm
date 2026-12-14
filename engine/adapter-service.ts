@@ -2037,8 +2037,16 @@ export const AdapterLive = Layer.effect(
      *  that as a skip, never as "pool gone". */
     async function getPoolStatesWithBinsImpl(
       poolAddresses: ReadonlyArray<string>,
-    ): Promise<ReadonlyMap<string, { state: PoolState; bins: BinArray | null }>> {
-      const out = new Map<string, { state: PoolState; bins: BinArray | null }>();
+    ): Promise<
+      ReadonlyMap<
+        string,
+        { state: PoolState; bins: BinArray | null; sqrtPriceX96?: bigint | undefined }
+      >
+    > {
+      const out = new Map<
+        string,
+        { state: PoolState; bins: BinArray | null; sqrtPriceX96?: bigint | undefined }
+      >();
       // Split by pool kind: 42-char addresses are v3 pools, 66-char 0x-hex
       // strings are v4 poolIds.
       const v3: Address[] = [];
@@ -2118,6 +2126,7 @@ export const AdapterLive = Layer.effect(
           const state = await buildV4PoolState(entry.poolId, entry.key, slot0, liquidity);
           out.set(entry.poolId, {
             state,
+            sqrtPriceX96: slot0[0],
             bins: {
               lowerBinId: tick,
               upperBinId: tick,
@@ -2140,7 +2149,11 @@ export const AdapterLive = Layer.effect(
         }
       }
       for (const [key, state] of v3States) {
-        out.set(key, { state, bins: v3Bins.get(key) ?? null });
+        out.set(key, {
+          state,
+          bins: v3Bins.get(key) ?? null,
+          sqrtPriceX96: v3Core.get(key)?.slot0[0],
+        });
       }
       return out;
     }
@@ -4385,7 +4398,7 @@ export const AdapterLive = Layer.effect(
           },
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null)),
-      getAllPositionValuesUsd: (wallet) =>
+      getAllPositionValuesUsd: (wallet, quotes) =>
         Effect.tryPromise({
           try: async () => {
             const owner = getAddress(wallet);
@@ -4397,10 +4410,27 @@ export const AdapterLive = Layer.effect(
               [...new Set(positions.map((p) => p.poolAddress.toLowerCase()))].map(
                 async (poolAddress) => {
                   try {
+                    // BR-9 PR-A: prefetched quote (same cycle's batched
+                    // slot0 read) skips the per-pool quote-state RPCs.
+                    // Only sqrtPriceX96/tokens/decimals feed the marks
+                    // below; fee/tick fields are inert placeholders here.
+                    const quote = quotes?.get(poolAddress);
                     const state =
-                      poolAddress.length === 66
-                        ? await v4PoolQuoteState(poolAddress)
-                        : await v3PoolQuoteState(getAddress(poolAddress));
+                      quote !== undefined
+                        ? {
+                            token0: getAddress(quote.token0),
+                            token1: getAddress(quote.token1),
+                            token0Decimals: quote.token0Decimals,
+                            token1Decimals: quote.token1Decimals,
+                            fee: 0,
+                            tickSpacing: 0,
+                            sqrtPriceX96: quote.sqrtPriceX96,
+                            tickCurrent: 0,
+                            liquidity: 0n,
+                          }
+                        : poolAddress.length === 66
+                          ? await v4PoolQuoteState(poolAddress)
+                          : await v3PoolQuoteState(getAddress(poolAddress));
                     stateByPool.set(poolAddress, state);
                   } catch {
                     stateByPool.set(poolAddress, null);
