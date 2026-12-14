@@ -426,6 +426,8 @@ export function McpServerLive(
     Effect.gen(function* () {
       const state = yield* AgentStateService;
       const server = new McpServer(config, state);
+      // Remove the stdin listener on scope close (no-op when never started).
+      yield* Effect.addFinalizer(() => server.stop().pipe(Effect.ignore));
       return {
         start: () =>
           server.start().pipe(

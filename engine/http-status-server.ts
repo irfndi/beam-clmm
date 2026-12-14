@@ -624,6 +624,8 @@ export function HttpStatusServerLive(
     Effect.gen(function* () {
       const state = yield* AgentStateService;
       const server = new HttpStatusServer(config, state);
+      // Stop on scope close (stop() is a no-op when never started).
+      yield* Effect.addFinalizer(() => server.stop().pipe(Effect.ignore));
       return {
         start: () =>
           server.start().pipe(

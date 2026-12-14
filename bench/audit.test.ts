@@ -38,58 +38,74 @@ describe("AuditService", () => {
     return Effect.runSync(Effect.provide(effect, layer));
   }
 
+  // Scoped layers: one provide per test — the DbLive finalizer closes the
+  // handle when the provided effect completes, so a service captured from
+  // an earlier provide must not be reused across provides.
   it("records a decision", () => {
-    const layer = makeLayer();
-    const api = run(AuditService, layer);
-
-    run(api.recordDecision(makeRecord()), layer);
-
-    const recent = run(api.getRecentDecisions(10), layer);
+    const recent = run(
+      Effect.gen(function* () {
+        const api = yield* AuditService;
+        yield* api.recordDecision(makeRecord());
+        return yield* api.getRecentDecisions(10);
+      }),
+      makeLayer(),
+    );
     expect(recent).toHaveLength(1);
     expect(recent[0]!.action).toBe("ENTER");
   });
 
   it("returns recent decisions in reverse order", () => {
-    const layer = makeLayer();
-    const api = run(AuditService, layer);
-
-    run(api.recordDecision(makeRecord({ action: "ENTER", timestamp: 1 })), layer);
-    run(api.recordDecision(makeRecord({ action: "HOLD", timestamp: 2 })), layer);
-
-    const recent = run(api.getRecentDecisions(10), layer);
+    const recent = run(
+      Effect.gen(function* () {
+        const api = yield* AuditService;
+        yield* api.recordDecision(makeRecord({ action: "ENTER", timestamp: 1 }));
+        yield* api.recordDecision(makeRecord({ action: "HOLD", timestamp: 2 }));
+        return yield* api.getRecentDecisions(10);
+      }),
+      makeLayer(),
+    );
     expect(recent).toHaveLength(2);
     expect(recent[0]!.action).toBe("HOLD");
     expect(recent[1]!.action).toBe("ENTER");
   });
 
   it("limits results", () => {
-    const layer = makeLayer();
-    const api = run(AuditService, layer);
-
-    for (let i = 0; i < 5; i++) {
-      run(api.recordDecision(makeRecord()), layer);
-    }
-
-    const recent = run(api.getRecentDecisions(2), layer);
+    const recent = run(
+      Effect.gen(function* () {
+        const api = yield* AuditService;
+        for (let i = 0; i < 5; i++) {
+          yield* api.recordDecision(makeRecord());
+        }
+        return yield* api.getRecentDecisions(2);
+      }),
+      makeLayer(),
+    );
     expect(recent).toHaveLength(2);
   });
 
   it("keeps same-cycle same-millisecond decisions unique", () => {
-    const layer = makeLayer();
-    const api = run(AuditService, layer);
-    const record = makeRecord({ timestamp: 1234 });
-
-    run(api.recordDecision(record), layer);
-    run(api.recordDecision(record), layer);
-
-    expect(run(api.getRecentDecisions(10), layer)).toHaveLength(2);
+    const recent = run(
+      Effect.gen(function* () {
+        const api = yield* AuditService;
+        const record = makeRecord({ timestamp: 1234 });
+        yield* api.recordDecision(record);
+        yield* api.recordDecision(record);
+        return yield* api.getRecentDecisions(10);
+      }),
+      makeLayer(),
+    );
+    expect(recent).toHaveLength(2);
   });
 
   it("returns empty array when no records", () => {
     const layer = makeLayer();
-    const api = run(AuditService, layer);
-
-    const recent = run(api.getRecentDecisions(10), layer);
+    const recent = run(
+      Effect.gen(function* () {
+        const api = yield* AuditService;
+        return yield* api.getRecentDecisions(10);
+      }),
+      layer,
+    );
     expect(recent).toHaveLength(0);
   });
 });

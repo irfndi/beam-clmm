@@ -214,6 +214,18 @@ export const DbLive = (dbPath?: string) =>
     DbService,
     Effect.gen(function* () {
       const db = createDatabase(dbPath);
+      // Close on scope exit (Effect 4 Layer.effect is scoped): previously
+      // the handle was never closed on the service path — every
+      // Effect.provide leaked it (preflight-opened DBs, CLI commands).
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            db.close();
+          } catch {
+            // Already closed — finalizers must never fail scope teardown.
+          }
+        }),
+      );
 
       const api: DbApi = {
         db,
