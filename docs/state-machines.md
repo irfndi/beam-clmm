@@ -36,9 +36,9 @@ States: `pending` · `prepared` · `submitted` · `confirmed` · `retryable` · 
 | From | Trigger | Guard | To | Site |
 |---|---|---|---|---|
 | `pending` | cycle tick | `nextRetryAt <= now` | `prepared` → `submitted` → `confirmed` | `autonomous-runtime.ts:540-600` |
-| `pending`/`retryable` | quote/prepare/simulate/submit throws pre-broadcast | transient error | `retryable` | `:306` (`retryableJob`) |
+| `pending`/`retryable` | quote/prepare/simulate/submit throws pre-broadcast | transient error, `now < expiresAt` | `retryable` | `:306` (`retryableJob`) |
 | same | same | non-transient, `now < expiresAt` | `retryable` | `:306` |
-| same | same | non-transient, `now >= expiresAt` **or** unrecoverable route | `terminal` | `:318` |
+| same | same | `now >= expiresAt` (transient or not, §8.7) **or** unrecoverable route | `terminal` | `:318` |
 | `submitted` | broadcast throws after tx sent | — | `prepared`, `nextRetryAt: null` | `:326` (`reconciliationJob`) |
 | `prepared` (with `txSignature`) | cycle tick | — | `confirmed` / `submitted` / `prepared` | `:373-455` |
 | `submitted` | `getSwapStatus` → `not_found` | `now < expiresAt` | `submitted` (kept) | `:472` |
@@ -355,51 +355,43 @@ Effect while armed: `ENTER`/`REBALANCE` refused, `EXIT`/`HOLD` allowed
 
 | # | Invariant | Enforced? |
 |---|---|---|
-| W1 | Every armed reason has a resolver | ⚠️ `settlement_persistence_failed` has none |
-| W2 | A new trigger does not overwrite a different still-active reason | ⚠️ the upsert rewrites `reason` unconditionally |
+| W1 | Every armed reason has a resolver | ✅ (§8.5 probe resolver; §8.7 bounds the overdue latch) |
+| W2 | A new trigger does not overwrite a different still-active reason | ✅ arm sites guard on "nothing unresolved active"; sole exception `settlement_persistence_failed` (top severity — storage broken supersedes, and overwritten reasons re-arm next cycle, §5.3) |
 | W3 | The resolvers only clear a pause whose `reason` they own | ✅ (each branch checks `reason ===`) |
 | W4 | An armed pause blocks new capital but never blocks de-risking | ✅ |
 
-### 5.1 ⚠️ CONFIRMED — `settlement_overdue` latches with no way out
+### 5.1 ✅ FIXED (§8.7) — `settlement_overdue` could latch with no way out
 
-The resolver requires `processedJobs.every(job => confirmed || terminal)`
-(`:6319-6321`). `retryableJob` keeps **transient** failures retryable forever by
-design (`:307-315`: "the retry budget stays unbounded"). Those jobs never reach
-`confirmed`/`terminal`, so the pause stays armed while the agent can no longer
-ENTER or REBALANCE.
+The resolver requires `processedJobs.every(job => confirmed || terminal)`.
+`retryableJob` used to keep **transient** failures retryable forever, so jobs
+past `expires_at` never reached `confirmed`/`terminal` and the pause latched
+while `ENTER`/`REBALANCE` stayed blocked (production evidence in #18: pauses
+past every `expires_at`, one job at 130 attempts).
 
-Production evidence (`.data/multichain/base.db`):
+Decision (§8.7): transient retries are bounded by the same max-pending window
+as every other failure path — `retryableJob` terminalizes at `expiresAt`
+regardless of transience (the window is operator-tunable via
+`SETTLEMENT_MAX_PENDING_MS`). The resolver then fires on its existing
+condition. Terminalized jobs whose mint is still held can still be revived by
+the orphan sweep with a fresh window (§1.2/§8.2), so bounding does not strand
+capital permanently.
 
-```
-wallet_safety_pauses:  settlement_overdue | 1787318067482 | (resolved_at NULL)
-                       settlement_overdue | 1788684037819 | (resolved_at NULL)
-settlement_jobs:       retryable | attempts=130 | expires_at 1788687637819 | simulateSwap: RPC Request failed
-                       retryable | attempts=5   | expires_at 1787321667482 | simulateSwap: RPC Request failed
-```
+### 5.2 ✅ FIXED (§8.5) — `settlement_persistence_failed` never resolved
 
-Both pauses are past every `expires_at` and unresolved. Two rules contradict:
-"retry transient failures forever" and "halt once a settlement is older than the
-window". **Not fixed** — which rule should yield is an operator decision (relax
-the pause to a warning, or bound transient retries by age). Documented so the
-next reader does not treat the latch as a bug in the resolver.
+Written when an exit's settlement job cannot be persisted. It now has a
+resolver: the pause-resolution write doubles as the storage-writability probe
+and clears the pause once writes succeed again (`resolvePersistenceFailedPause`).
 
-### 5.2 ⚠️ CONFIRMED (inspection) — `settlement_persistence_failed` never resolves
-
-Written at `program.ts:2483` when an exit's settlement job cannot be persisted.
-It appears in **no** resolver, is absent from the `SafetyPauseReason` union
-(`autonomous-runtime.ts:54`), and therefore blocks `ENTER`/`REBALANCE` until an
-operator runs `beam resume`. The condition that raised it (a failed DB write) is
-not re-evaluated, so nothing can clear it automatically.
-
-### 5.3 ⚠️ INSPECTION — one row, five reasons
+### 5.3 ✅ GUARDED — one row, five reasons
 
 The PK is `(wallet, agent)`, and `saveSafetyPause` upserts `reason`,
-`triggered_at`, `resolved_at` together (`db-service.ts:1510-1525`). Arming a new
-reason while another is active replaces it, and the replaced reason's resolver
-branch can no longer see it (`reason === …` guards, W3). Reachable when two
-triggers fire in the same cycle: the per-pool `daily_drawdown` arm
-(`:8566-8575`) runs after the end-of-cycle settlement arm (`:6305-6314`), so the
-later writer wins.
+`triggered_at`, `resolved_at` together. All program arm sites guard on "no
+unresolved pause active" (`activeSafetyPause?.resolvedAt !== null`), so a new
+trigger cannot replace a still-active reason's resolver branch. The sole
+exception is `settlement_persistence_failed`, which arms unconditionally: a
+broken DB write supersedes any other reason (top severity), and the
+superseded reason's arm site re-evaluates every cycle, so it re-arms on the
+next cycle after storage recovers and the persistence pause resolves.
 
 ---
 
@@ -472,12 +464,12 @@ States: `pending` · `approved` · `rejected` · `executed`
 | 1.3 | Group finalizes on a partial job set after a failed write | inspection | wrong realized PnL | [#16](https://github.com/irfndi/beam-clmm/issues/16) | fixed §8.3 |
 | 4.1 | `entered` candidate absorbing after an external close | inspection | pool never re-enters | [#17](https://github.com/irfndi/beam-clmm/issues/17) | fixed §8.4 |
 | 1.4 | A `terminal` sibling blocks group finalization forever | confirmed | PnL reported as 0 | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
-| 5.1 | `settlement_overdue` latches while transient retries continue | confirmed | halt | [#18](https://github.com/irfndi/beam-clmm/issues/18) | documented |
+| 5.1 | `settlement_overdue` latches while transient retries continue | confirmed | halt | [#18](https://github.com/irfndi/beam-clmm/issues/18) | fixed §8.7 |
 | 5.2 | `settlement_persistence_failed` has no resolver | inspection | halt until `beam resume` | [#18](https://github.com/irfndi/beam-clmm/issues/18) | fixed §8.5 |
-| 5.3 | One pause row, five reasons; last writer wins | inspection | reason loss | [#18](https://github.com/irfndi/beam-clmm/issues/18) | documented |
+| 5.3 | One pause row, five reasons; last writer wins | inspection | reason loss | [#18](https://github.com/irfndi/beam-clmm/issues/18) | guarded (§5.3) |
 | 2 | `prepared`/`submitted`/`retryable` execution-op states unreachable | inspection | misleading schema | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.6 |
 | 2 | A landed EXIT can be ledgered `failed` by crash recovery | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
-| 2 | `confirmed` exit with `txSignature: ""` | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
+| 2 | `confirmed` exit with `txSignature: ""` | inspection | audit only | [#19](https://github.com/irfndi/beam-clmm/issues/19) | fixed §8.7 |
 | 4.3 | `rejected` candidate unreachable (safety hardcoded `safe`) | inspection | dead state | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 6 | Approval can expire before use; `executed` never written | inspection | delayed action | [#19](https://github.com/irfndi/beam-clmm/issues/19) | documented |
 | 7 | TP rung re-fires until close-and-reopen | inspection | extra churn | [#19](https://github.com/irfndi/beam-clmm/issues/19) | feature deleted (2026-12 fallen-angel removal) |
@@ -537,3 +529,18 @@ settlement_persistence_failed pause once writes succeed again (issue #18)".
 values any writer produces. `prepared`/`submitted`/`retryable` were removed
 (#19); the DB CHECK still accepts them and `parseExecutionOperationStatus`
 maps legacy rows to `planned` instead of failing the read.
+
+### 8.7 Transient settlement retries bounded by the max-pending window; no fake tx signatures
+`retryableJob` now terminalizes **any** failure at `expiresAt`, transient or
+not (#18 §5.1): the unbounded transient budget was the only path that could
+outlive the window, and it latched `settlement_overdue` behind multi-hour RPC
+outages. The window stays operator-tunable (`SETTLEMENT_MAX_PENDING_MS`), the
+final error stays on the row, and the orphan sweep can revive a terminal job
+whose mint is still held. Separately (#19), execution-operation writes
+normalize the adapters' `""` no-hash sentinel to NULL (`operationRecord`,
+`updateExecutionOperation`): a `confirmed` row now carries a real hash or an
+explicit NULL, never an empty string.
+Tests: `bench/state-machine-settlement.test.ts` — "keeps transient failures
+retryable inside the max-pending window", "terminalizes transient failures
+once the max-pending window passes"; `bench/program.test.ts` —
+"operationRecord txSignature normalization (#19)".

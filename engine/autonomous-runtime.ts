@@ -377,17 +377,18 @@ export function isUnrecoverableSettlementError(error: unknown): boolean {
 
 function retryableJob(job: SettlementJobRecord, now: number, error: unknown): SettlementJobRecord {
   const attempts = job.attempts + 1;
-  // Transient failures (rate limits, network blips) never terminalize — the
-  // failure mode is time, not logic, so the retry budget stays unbounded and
-  // the job resumes as soon as the outage clears. Only non-transient failures
-  // expire into terminal once the max-pending window passes.
+  // Transient failures (rate limits, network blips) retry until the job's
+  // max-pending window (expiresAt) and terminalize there like every other
+  // path (#18): an unbounded transient budget latched settlement_overdue
+  // forever behind a multi-hour RPC outage. The window is operator-tunable
+  // (SETTLEMENT_MAX_PENDING_MS); the final error string stays on the row.
   const transient = isTransientSettlementError(error);
   // Deterministic quote/route failures (dead pool tick, impossible route) can
   // never succeed — terminalize immediately instead of waiting for the
   // max-pending window (each retry burns a cycle and re-quotes the same
   // doomed swap).
   const unrecoverable = !transient && isUnrecoverableSettlementError(error);
-  const expired = !transient && !unrecoverable && now >= job.expiresAt;
+  const expired = !unrecoverable && now >= job.expiresAt;
   return {
     ...job,
     status: expired || unrecoverable ? "terminal" : "retryable",

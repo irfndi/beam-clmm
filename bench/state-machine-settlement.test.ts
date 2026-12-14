@@ -164,6 +164,62 @@ describe("orphan settlement sweep: terminal revival", () => {
   });
 });
 
+describe("transient settlement retry bound (#18)", () => {
+  function transientFailingAdapter(): AdapterApi {
+    const adapter: Partial<AdapterApi> = {
+      getTokenPrices: () => Effect.fail(new Error("RPC Request failed: HTTP 503")),
+    };
+    // SAFETY: the fixture implements exactly the methods this path calls.
+    return adapter as AdapterApi;
+  }
+
+  function capturingDb(saved: SettlementJobRecord[]): DbApi {
+    const db: Partial<DbApi> = {
+      saveSettlementJob: (job: SettlementJobRecord) =>
+        Effect.sync(() => {
+          saved.push(job);
+        }),
+      getPosition: () => Effect.succeed(null),
+    };
+    // SAFETY: same contract for the db partial.
+    return db as DbApi;
+  }
+
+  it("keeps transient failures retryable inside the max-pending window", async () => {
+    const saved: SettlementJobRecord[] = [];
+    const processed = await Effect.runPromise(
+      processSettlementJobs({
+        adapter: transientFailingAdapter(),
+        db: capturingDb(saved),
+        jobs: [settlementJob({ expiresAt: 3_600_000 })],
+        mode: "live",
+        now: 3_500_000,
+        maxSwapSlippageBps: 50,
+      }),
+    );
+    expect(processed[0]?.status).toBe("retryable");
+    expect(saved[0]?.status).toBe("retryable");
+  });
+
+  it("terminalizes transient failures once the max-pending window passes", async () => {
+    const saved: SettlementJobRecord[] = [];
+    const processed = await Effect.runPromise(
+      processSettlementJobs({
+        adapter: transientFailingAdapter(),
+        db: capturingDb(saved),
+        jobs: [settlementJob({ expiresAt: 3_600_000 })],
+        mode: "live",
+        now: 3_700_000,
+        maxSwapSlippageBps: 50,
+      }),
+    );
+    // Terminal (not retryable-forever): lets the settlement_overdue pause resolve.
+    expect(processed[0]?.status).toBe("terminal");
+    expect(saved[0]?.status).toBe("terminal");
+    expect(saved[0]?.error).toContain("HTTP 503");
+  });
+});
+
 describe("settlement group finalization", () => {
   const confirmedLeg = (id: string): SettlementJobRecord =>
     settlementJob({
