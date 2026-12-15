@@ -10,6 +10,13 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # jsbi v4 is structurally incompatible with the Uniswap SDKs we use:
+      # their JSBI-typed params are v3-typed and reject v4 (see the adapter
+      # comment in bench/position-mark.test.ts). Revisit only with an SDK
+      # release that types against jsbi v4 or native bigint.
+      - dependency-name: "jsbi"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
