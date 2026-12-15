@@ -71,7 +71,7 @@
     "@vitest/coverage-istanbul": "^5.1.2",
     "bun-types": "1.4.5",
     "fast-check": "^4.11.0",
-    "jsbi": "^3.2.5",
+    "jsbi": "^4.3.2",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
     "oxlint-tsgolint": "7.0.2009",
