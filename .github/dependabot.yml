@@ -1,6 +1,8 @@
 version: 2
 updates:
-  - package-ecosystem: npm
+  # Bun owns bun.lock; the npm ecosystem cannot update it (every weekly run
+  # failed with "Dependabot's npm_and_yarn ecosystem cannot update bun.lock").
+  - package-ecosystem: bun
     directory: "/"
     schedule:
       interval: weekly
