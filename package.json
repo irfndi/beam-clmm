@@ -54,14 +54,14 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
-    "@uniswap/sdk-core": "^7.22.0",
-    "@uniswap/v3-sdk": "^3.31.11",
-    "@uniswap/v4-sdk": "^2.4.7",
+    "@uniswap/sdk-core": "^7.22.1",
+    "@uniswap/v3-sdk": "^3.31.12",
+    "@uniswap/v4-sdk": "^2.5.0",
     "commander": "^15.1.0",
     "effect": "4.2.1",
     "semver": "^7.8.6",
     "sqlite-vec": "^0.1.9",
-    "viem": "^2.58.13"
+    "viem": "^2.58.14"
   },
   "devDependencies": {
     "@effect/tsgo": "0.77.1",
@@ -76,8 +76,8 @@
     "oxlint": "^1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "tsdown": "^0.23.10",
-    "tsrs": "7.1.0-rc.3",
-    "typescript": "^7.0.2",
+    "tsrs": "7.1.0-rc.5",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "engines": {
