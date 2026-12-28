@@ -74,7 +74,7 @@
     "jsbi": "^3.2.5",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "7.0.2009",
+    "oxlint-tsgolint": "7.1.2000",
     "tsdown": "^0.23.10",
     "tsrs": "7.1.0-rc.5",
     "typescript": "^7.1.2",
